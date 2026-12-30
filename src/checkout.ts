@@ -1,5 +1,5 @@
 // Separate copies of the repository, so an agent never touches the folder a person works in.
-import { access, mkdir } from 'node:fs/promises'
+import { access, mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { CommandError, run, type Env } from './exec.ts'
 import type { Pull } from './github.ts'
@@ -11,6 +11,12 @@ export interface Checkouts {
   baseFile(pull: Pull, path: string): Promise<string | null>
   /** Commits what changed and pushes it to the pull request's branch. Null when nothing changed. */
   commitAndPush(pull: Pull, dir: string, message: string): Promise<string | null>
+  /** Files that conflict when the newest commit is merged into its base; null when this Git cannot tell. */
+  conflicts(pull: Pull): Promise<string[] | null>
+  /** Merges the base into the checkout and leaves the conflicts in the files. Empty when there are none. */
+  startMerge(pull: Pull, dir: string): Promise<string[]>
+  /** Which of these files still have conflict marks in them. */
+  unresolved(dir: string, files: string[]): Promise<string[]>
   /** What the pull request changes, from the local copy. */
   diff(pull: Pull, dir: string): Promise<string>
   runTests(dir: string, command: string): Promise<{ ok: boolean; output: string }>
@@ -92,6 +98,35 @@ export class GitCheckouts implements Checkouts {
     return { dir, headSha }
   }
 
+  private async fetchBase(clone: string, pull: Pull): Promise<string> {
+    const ref = `refs/pr-relay/base-${pull.number}`
+    await this.git(clone, 'fetch', '--no-tags', await this.remote(clone, pull), `+refs/heads/${pull.baseRef}:${ref}`)
+    return ref
+  }
+  async conflicts(pull: Pull): Promise<string[] | null> {
+    const clone = await this.clone(pull)
+    const base = await this.fetchBase(clone, pull)
+    await this.git(clone, 'fetch', '--no-tags', await this.remote(clone, pull), `+refs/pull/${pull.number}/head:refs/pr-relay/${pull.number}`)
+    return trialMerge((...args) => this.git(clone, ...args), base, `refs/pr-relay/${pull.number}`)
+  }
+  async startMerge(pull: Pull, dir: string): Promise<string[]> {
+    const base = await this.fetchBase(dir, pull)
+    try { await this.git(dir, 'merge', '--no-commit', '--no-ff', '--no-verify', base) } catch (e) {
+      const files = (await this.git(dir, 'diff', '--name-only', '--diff-filter=U', '-z')).split('\0').filter(Boolean)
+      if (!files.length) throw e
+      return files
+    }
+    return []
+  }
+  async unresolved(dir: string, files: string[]): Promise<string[]> {
+    const left: string[] = []
+    for (const f of files) {
+      const text = await readFile(join(dir, f), 'utf8').catch(() => '') // deleted is an answer too
+      if (/^(<{7}|>{7})( |$)/m.test(text)) left.push(f)
+    }
+    return left
+  }
+
   async baseFile(pull: Pull, path: string): Promise<string | null> {
     const clone = await this.clone(pull)
     try {
@@ -130,6 +165,16 @@ export class GitCheckouts implements Checkouts {
       if (e instanceof CommandError) return { ok: false, output: e.stderr || e.message }
       throw e
     }
+  }
+}
+
+/** Merges two commits without touching any folder. The files that conflict, or null when this Git is older than 2.38. */
+export async function trialMerge(git: (...args: string[]) => Promise<string>, one: string, two: string): Promise<string[] | null> {
+  try { await git('merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', one, two); return [] } catch (e) {
+    // Exit code 1 means conflicts: the tree, then the files.
+    if (e instanceof CommandError && e.code === 1) return [...new Set(e.stdout.split('\0').slice(1).filter(Boolean))]
+    if (e instanceof CommandError && /usage|unknown option|not a valid object|not something we can merge/i.test(e.stderr)) return null
+    throw e
   }
 }
 

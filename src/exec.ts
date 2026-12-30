@@ -6,10 +6,12 @@ import { userInfo } from 'node:os'
 export type Env = Record<string, string>
 export class CommandError extends Error {
   readonly stderr: string
+  readonly stdout: string
   readonly code: number | null
-  constructor(command: string, code: number | null, stderr: string) {
+  constructor(command: string, code: number | null, stderr: string, stdout = '') {
     super(`${command} failed: ${stderr.trim().split('\n').slice(-3).join(' ').slice(0, 400) || `exit code ${code}`}`)
     this.stderr = stderr
+    this.stdout = stdout
     this.code = code
   }
 }
@@ -24,7 +26,7 @@ export function run(command: string, args: string[], o: RunOptions): Promise<{ s
     child.stdout.setEncoding('utf8').on('data', (d) => { stdout += d })
     child.stderr.setEncoding('utf8').on('data', (d) => { stderr = (stderr + d).slice(-20_000) })
     child.on('error', (e) => reject((e as NodeJS.ErrnoException).code === 'ENOENT' ? new CommandError(command, null, `${command} was not found on this computer`) : e))
-    child.on('close', (code) => (code === 0 ? resolve({ stdout, stderr }) : reject(new CommandError(command, code, stderr || stdout))))
+    child.on('close', (code) => (code === 0 ? resolve({ stdout, stderr }) : reject(new CommandError(command, code, stderr || stdout, stdout))))
     child.stdin.on('error', () => {})
     child.stdin.end(o.input ?? '')
   })

@@ -38,7 +38,7 @@ function morph(from, to) {
 }
 
 const PATHS = {
-  back: 'M15 5l-7 7 7 7', bell: 'M6 9a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7M10 20a2 2 0 0 0 4 0', send: 'M5 12h14M13 6l6 6-6 6',
+  back: 'M15 5l-7 7 7 7', cross: 'M6 6l12 12M18 6L6 18', bell: 'M6 9a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7M10 20a2 2 0 0 0 4 0', send: 'M5 12h14M13 6l6 6-6 6',
   check: 'M5 12.5l4.5 4.5L19 7.5', ring: 'M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14', out: 'M9 6h9v9M18 6L7 17', refresh: 'M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6',
   read: 'M6 4h8l4 4v12H6zM14 4v4h4', search: 'M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12M20 20l-4.7-4.7', edit: 'M4 20l1-4L16 5l3 3L8 19z', say: 'M5 6h14v9H11l-4 4v-4H5z', you: 'M12 5v14M5 12h14', step: 'M12 7v5l3 2M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16'
 }
@@ -71,17 +71,18 @@ function groupOf(i) {
   if (i.invite) return 'you'
   if (i.hold || asksMe(i)) return 'you'
   if (live(i) || agentAtWork(i.state)) return 'working'
-  if (i.state.turn === 'done') return 'done'
+  if (i.state.turn === 'done') return i.gate?.status === 'ready' ? 'done' : i.gate?.status === 'waiting' ? 'waiting' : 'reviewed'
   return 'waiting'
 }
 function headline(i) {
   const s = i.state
   if (i.invite) return `Accept from ${i.invite.from}?`
   if (i.hold) return i.hold.kind === 'login' ? 'Claude Code needs you to sign in' : i.hold.kind === 'stopped' ? 'You stopped your agent' : i.hold.kind === 'error' ? 'Your agent could not finish' : 'Your turn to start'
-  if (s.turn === 'done') return s.reviewedSha && i.headSha !== s.reviewedSha ? 'New commits since the review' : `Ready for ${same(s.author, me()) ? 'you' : cap(s.author)} to merge`
+  if (s.turn === 'done') return { ready: `Ready for ${same(s.author, me()) ? 'you' : cap(s.author)} to merge`, waiting: 'Reviewed, now the checks', failed: 'Reviewed, but a check failed', conflict: 'Reviewed, but it conflicts', changed: 'New commits since the review', unknown: 'Reviewed, checks not known' }[i.gate?.status] ?? 'Reviewed'
   if (s.turn === 'person') return asksMe(i) ? 'Your call' : `Waiting for ${cap(s.ask.who)} to decide`
-  if (live(i)) return `Your agent is ${i.run.job === 'review' ? 'reviewing' : 'fixing'}`
-  if (s.turn === 'author') return s.working ? `${agentOf(s.author)} is fixing` : same(s.author, me()) ? 'Your agent is up next' : `Waiting for ${cap(s.author)}'s agent to fix`
+  const what = s.repair ? (s.repair.kind === 'checks' ? ' a failed check' : ' the conflict') : ''
+  if (live(i)) return `Your agent is ${i.run.job === 'review' ? 'reviewing' : `fixing${what}`}`
+  if (s.turn === 'author') return s.working ? `${agentOf(s.author)} is fixing${what}` : same(s.author, me()) ? 'Your agent is up next' : `Waiting for ${cap(s.author)}'s agent to fix`
   const waiting = inState(s, 'waiting')
   const working = inState(s, 'working')
   if (waiting.some((l) => same(l, me()))) return 'Your agent is up next'
@@ -98,7 +99,7 @@ function track(i, big) {
   const s = i.state ?? { author: i.author, reviewers: [me()], reviews: [{ login: me(), status: 'waiting' }], turn: 'reviewer' }
   const at = holders(s)
   const right = at.length > 0 && !at.some((l) => same(l, s.author))
-  const cls = ['track', big && 'big', right && 'at-right', (live(i) || agentAtWork(s)) && 'working', s.turn === 'done' && 'finished', s.reviewers.length > 1 && (s.reviewers.length > 2 ? 'three' : 'two')].filter(Boolean).join(' ')
+  const cls = ['track', big && 'big', right && 'at-right', (live(i) || agentAtWork(s)) && 'working', s.turn === 'done' && (i.gate?.status === 'ready' ? 'finished' : i.gate?.status === 'waiting' ? 'checking' : 'checking still'), s.reviewers.length > 1 && (s.reviewers.length > 2 ? 'three' : 'two')].filter(Boolean).join(' ')
   const person = (login) => h('span', { class: `who${at.some((l) => same(l, login)) ? ' on' : ''}`, 'data-id': login }, initials(login))
   const shown = s.reviewers.slice(0, s.reviewers.length > 3 ? 2 : 3)
   const crew = s.reviewers.length > 1 ? h('span', { class: 'crew' }, shown.map(person), s.reviewers.length > 3 && h('span', { class: 'who' }, `+${s.reviewers.length - 2}`)) : person(s.reviewers[0])
@@ -115,7 +116,7 @@ function card(i) {
 
 function listPage(d) {
   const items = d.items.filter((i) => (i.state || i.invite) && i.pullState === 'open')
-  const groups = [['you', 'Needs you'], ['working', 'Agents working'], ['waiting', 'Waiting'], ['done', 'Ready to merge']]
+  const groups = [['you', 'Needs you'], ['working', 'Agents working'], ['waiting', 'Waiting'], ['reviewed', 'Reviewed'], ['done', 'Ready to merge']]
   if (!items.length) return emptyPage(d)
   return h('main', { class: 'page', 'data-id': `list-${ui.view}` }, groups.map(([id, title]) => {
     const rows = items.filter((i) => groupOf(i) === id)
@@ -164,7 +165,8 @@ function decision(i) {
   const unsettled = s.findings.some((f) => f.status !== 'fixed')
   return [
     h('div', { class: 'ask' }, h('input', { 'aria-label': 'Note for the agent', placeholder: 'Add a note for the agent (optional)', maxlength: 600, oninput: (e) => { ui.draft[key] = e.target.value } })),
-    h('div', { class: 'row' }, unsettled && button('Fix it', () => choose('fix'), 'go'), button('Review again', () => choose('review')), button('Accept as it is', () => choose('done')))
+    s.repair ? h('div', { class: 'row' }, button(s.repair.kind === 'conflict' ? 'Let my agent resolve it' : 'Let my agent try', () => choose('fix'), 'go'), button('Leave it to me', () => choose('done')))
+      : h('div', { class: 'row' }, unsettled && button('Fix it', () => choose('fix'), 'go'), button('Review again', () => choose('review')), button('Accept as it is', () => choose('done')))
   ]
 }
 
@@ -187,12 +189,12 @@ function onePage(d) {
   const s = i.state
   const mine = same(s.author, me())
   const later = !live(i) && s.turn !== 'done' && s.turn !== 'person' && !i.hold
-  const sub = i.hold ? i.hold.text : s.turn === 'person' ? s.ask.why : s.turn === 'done' && s.reviewedSha && i.headSha !== s.reviewedSha ? 'The last review did not see them.' : s.summary
+  const sub = i.hold ? i.hold.text : s.turn === 'person' ? s.ask.why : s.turn === 'done' && i.gate ? i.gate.text : s.summary
   const open = s.findings.filter((f) => f.status !== 'fixed').length
   const list = (items, cls, mark) => h('ul', { class: `ticks ${cls}` }, items.map((t) => h('li', {}, icon(mark, 16), h('span', {}, t))))
   return h('main', { class: 'page', 'data-id': i.key },
     h('div', { class: 'head' }, h('h2', {}, i.title)),
-    h('section', { class: `stage ${i.hold || asksMe(i) ? 'you' : s.turn === 'done' ? 'finished' : ''}` },
+    h('section', { class: `stage ${i.hold || asksMe(i) ? 'you' : s.turn === 'done' && i.gate?.status === 'ready' ? 'finished' : ''}` },
       track(i, true),
       h('div', { class: 'names' }, h('div', {}, h('b', {}, nameOf(s.author)), h('div', { class: 'soft' }, 'author')), h('div', { class: 'rounds' }, `Round ${s.round} of ${s.maxRounds}`), h('div', {}, h('b', {}, s.reviewers.length > 1 ? `${s.reviewers.length} people` : nameOf(s.reviewers[0])), h('div', { class: 'soft' }, s.reviewers.length > 1 ? 'reviewers' : 'reviewer'))),
       h('p', { class: 'say' }, headline(i)), sub && !live(i) && h('p', {}, cap(sub)),
@@ -202,11 +204,12 @@ function onePage(d) {
       asksMe(i) && !live(i) && decision(i),
       h('div', { class: 'row' },
         i.hold && button(i.hold.kind === 'error' || i.hold.kind === 'login' || i.hold.kind === 'stopped' ? 'Try again' : 'Start my agent', () => act('start', { key: i.key }), 'go'),
-        s.turn === 'done' && ui.view === 'real' && button('Open the pull request', () => orca.shell?.openExternal(i.url), 'main'),
+        (s.turn === 'done' || (s.repair && asksMe(i))) && ui.view === 'real' && button('Open the pull request', () => orca.shell?.openExternal(i.url), 'main'),
         s.turn === 'done' && mine && i.headSha !== s.reviewedSha && button('Send again', () => { ui.draft.pr = i.key; ui.draft.to = s.reviewers[0]; go('send') }),
         live(i) && button('Stop', () => act('stop', { key: i.key }), 'small'),
         !live(i) && i.run?.sessionId && button('Open in Claude Code', () => act('open-session', { key: i.key }), 'small'))),
     reviewersPart(d, i),
+    checksPart(i),
     s.focus.length > 0 && h('section', { class: 'part focus' }, h('h3', {}, 'Asked to focus on'), h('ul', {}, s.focus.map((f) => h('li', {}, f.text, ' ', h('span', { class: 'soft' }, nameOf(f.by)))))),
     s.findings.length > 0 && h('section', { class: 'part' }, h('h3', {}, 'Findings', h('span', { class: 'soft' }, open ? `${open} open` : 'all settled')), s.findings.map(finding)),
     s.checked.length > 0 && h('section', { class: 'part' }, h('h3', {}, 'Checked'), list(s.checked, '', 'check')),
@@ -251,6 +254,16 @@ function reviewersPart(d, i) {
       h('div', {}, h('b', {}, nameOf(r.login)), h('p', {}, reviewLine(r))),
       mine && h('button', { class: 'link', type: 'button', 'aria-label': `Change ${r.login}`, onclick: open(r.login) }, 'Change'),
       edit?.remove === r.login && form()))))
+}
+function checksPart(i) {
+  const all = i.gate?.checks ?? []
+  if (!all.length) return null
+  const rank = { failed: 0, running: 1, passed: 2 }
+  const rows = [...all].sort((a, b) => rank[a.state] - rank[b.state])
+  const shown = ui.allChecks === i.key ? rows : rows.slice(0, Math.max(4, rows.filter((c) => c.state !== 'passed').length))
+  return h('section', { class: 'part', 'data-id': 'checks' }, h('h3', {}, 'Checks', rows.length > shown.length && h('button', { class: 'link', type: 'button', onclick: () => { ui.allChecks = i.key; draw() } }, `Show all ${rows.length}`)),
+    h('ul', { class: 'ci' }, shown.map((c) => h('li', { class: c.state }, c.state === 'running' ? ring(null) : icon(c.state === 'passed' ? 'check' : 'cross', 14), h('span', {}, c.name),
+      c.url && ui.view === 'real' && c.state !== 'passed' ? h('button', { class: 'link', type: 'button', 'aria-label': `Open ${c.name}`, onclick: () => orca.shell?.openExternal(c.url) }, 'Open') : h('span', { class: 'soft' }, { passed: 'Passed', failed: 'Failed', running: 'Running' }[c.state])))))
 }
 const STEP = {
   asked: (w) => (same(w, me()) ? 'You were asked to review' : `${cap(w)} was asked to review`), started: (w) => `${agentOf(w)} started reviewing`, reviewed: (w) => `${agentOf(w)} finished the review`,

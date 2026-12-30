@@ -69,6 +69,20 @@ Each reviewer shows as not started, reviewing or finished, and **Steps** lists w
 
 Everybody on the pull request needs version 0.5 or later.
 
+### What "Ready to merge" means
+
+The agents being done is not enough. PR Relay says "Ready for … to merge" only when, for the newest commit:
+
+- every reviewer's agent has looked at it and has nothing left to raise,
+- every check has passed, and those the branch requires have really run,
+- it merges into its base without a conflict.
+
+**A check fails:** the author's agent gets the relevant part of the log and fixes the cause, and the reviewers look at the change. After two tries it asks the author. It also asks, without running an agent, when the same check fails on the base branch too, or when the log cannot be read. If the check passes when you run it again, the pull request becomes ready by itself.
+
+**It conflicts:** the author is asked, and can let their agent merge the base branch and resolve it.
+
+**Nothing to read:** with no checks at all it says so. If PR Relay may not read the checks, it never says ready, and asks you to look.
+
 ### On every pull request
 
 | | |
@@ -85,7 +99,7 @@ There is no server. Each pull request gets one status comment that updates itsel
 
 ### Through an MCP server instead of `gh`
 
-Some companies only let tools reach GitHub through their own MCP server. In the panel, press **Change** next to "Reads GitHub through gh" and choose a server from your Claude Code settings. PR Relay reads its list of tools, matches them to the eight things it needs, and shows the matches so you can correct them. If something necessary is missing it says what, and never falls back to `gh`.
+Some companies only let tools reach GitHub through their own MCP server. In the panel, press **Change** next to "Reads GitHub through gh" and choose a server from your Claude Code settings. PR Relay reads its list of tools, matches them to the things it needs, and shows the matches so you can correct them. If something necessary is missing it says what, and never falls back to `gh`.
 
 - PR Relay calls the server directly, without Claude, so checking costs no tokens. Ask whether your company allows programs other than Claude Code to use it.
 - It can use a server that starts with a command, or one at a web address with a key in your Claude Code settings. It cannot sign in through a browser yet, and does not touch Claude Code's own sign-in.
@@ -98,12 +112,15 @@ Some companies only let tools reach GitHub through their own MCP server. In the 
 - Agents run as `claude -p` with your own user settings, so an LLM gateway keeps working. No Claude Code hooks are used.
 - The reviewing agent can read and search a separate copy of the code. The fixing agent can also edit that copy. Neither gets a shell, the web or MCP servers, and settings inside the pull request are ignored.
 - PR Relay itself commits and pushes, only to the pull request's own branch, and never with force. It does not push to forks.
+- Logs of failed checks go to the author's agent as evidence, marked as untrusted. They are never copied into the pull request.
 - Reviews are posted as comments, never as approvals.
 - **Your test command does run the pull request's code** on the author's computer, as running the tests yourself would. It is empty by default.
 
 ## What has been tried
 
-Tried in Orca 1.4.327 on Linux with Claude Code 2.1.358: full rounds between two pretend people, rounds with two reviewers at the same time, a disagreement, extra instructions during a run, and opening a session from the panel. Reading pull requests from github.com through `gh` was tried too. A full round also ran through GitHub's official MCP server, in front of a pretend GitHub. The model's answers were scripted (`dev/scripted-model.mjs`); everything around them was real.
+Tried in Orca 1.4.327 on Linux with Claude Code 2.1.358: full rounds between two pretend people, rounds with two reviewers at the same time, waiting for a check that really ran, a disagreement, extra instructions during a run, and opening a session from the panel. Reading pull requests from github.com through `gh` was tried too. A full round also ran through GitHub's official MCP server, in front of a pretend GitHub. The model's answers were scripted (`dev/scripted-model.mjs`); everything around them was real.
+
+Failed checks and conflicts were tried in the tests, with real Git and pretend checks, not on GitHub.
 
 Not tried yet: a real model, writing to a real pull request, two real GitHub accounts, macOS, and GitHub Enterprise Server.
 

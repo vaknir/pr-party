@@ -134,7 +134,7 @@ test('a server that asks for its own sign-in, or drops the hidden part of a comm
 test('missing and unfit tools are named, and a person can choose another', () => {
   const rows = matchTools(HOUSE)
   assert.deepEqual(missing(rows), [])
-  assert.deepEqual(rows.filter((r) => r.problem).map((r) => [r.action, r.required]), [['editComment', false], ['review', false]])
+  assert.deepEqual(rows.filter((r) => r.problem).map((r) => [r.action, r.required]), [['editComment', false], ['review', false], ['checks', false], ['log', false]])
   assert.deepEqual(missing(matchTools(HOUSE.filter((t) => !/whoami|reviewers/.test(t.name)))).map((r) => r.action), ['me', 'requestReview'])
   // A review tool that cannot be held to a comment might approve.
   const approve = tool('create_pull_request_review', { owner: str, repo: str, pull_number: int, body: str, event: { type: 'string', enum: ['APPROVE'] } })
@@ -158,4 +158,19 @@ test('servers come from the company and the person, never from a repository', as
   await writeFile(join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { planted: { command: 'evil' } } }))
   const found = await listServers({ HOME: dir }, join(dir, 'managed.json'))
   assert.deepEqual(found.map((s) => [s.name, s.from]), [['github', 'company'], ['other', 'you'], ['local', 'you']])
+})
+
+test('checks through a server: both of its answers are read, and one without a state claims nothing', async () => {
+  const read = tool('pull_request_read', { method: { type: 'string', enum: ['get', 'get_status', 'get_check_runs'] }, owner: str, repo: str, pullNumber: { type: 'number' } })
+  const pull = { ...(await (await hubWithPull()).hub.as('nir').pull({ repo: 'demo/coffee-shop', number: 1 })) }
+  const say = (v: unknown) => ({ content: [{ type: 'text', text: JSON.stringify(v) }] })
+  const gh = (runs: unknown) => new McpGitHub('house', { call: async (_t, a) => say((a as { method: string }).method === 'get_status' ? { state: 'pending', statuses: [{ context: 'deploy', state: 'pending' }], total_count: 1 } : runs) }, [read])
+  const got = (await gh({ total_count: 1, check_runs: [{ id: 7, name: 'tests', status: 'completed', conclusion: 'failure', html_url: 'https://x/7' }] }).checks(pull))!
+  assert.deepEqual(got.list.map((c) => [c.name, c.state, c.id]), [['tests', 'failed', 7], ['deploy', 'running', null]])
+  assert.equal(got.partial, false)
+  assert.equal((await gh({ total_count: 3, check_runs: [{ id: 7, name: 'tests' }] }).checks(pull))!.partial, true)
+  assert.equal(await new McpGitHub('house', { call: async () => say('fine') }, [read]).checks(pull), null)
+  const logs = (v: unknown) => new McpGitHub('house', { call: async () => say(v) }, [tool('get_job_logs', { owner: str, repo: str, job_id: int, return_content: { type: 'boolean' } }, ['owner', 'repo'])]).checkLog(pull, got.list[0]!)
+  assert.equal(await logs({ job_id: 7, logs_content: 'one\nerror: two' }), 'one\nerror: two')
+  assert.equal(await logs({ job_id: 7, logs_url: 'https://x/log' }), '')
 })

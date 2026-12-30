@@ -1,11 +1,12 @@
 // GitHub through an MCP server. Servers name their tools and arguments differently, so each action
 // PR Relay needs is matched to a tool by name and arguments, and a person can correct the match.
 // An action without a tool is reported. Nothing here ever falls back to `gh`.
-import { assertRef, refKey, type GitHub, type LineComment, type Listed, type Pull, type PullRef, type RelayComment } from './github.ts'
+import type { Check, Checks } from './ready.ts'
+import { assertRef, fromRun, fromStatus, refKey, type GitHub, type LineComment, type Listed, type Pull, type PullRef, type RelayComment } from './github.ts'
 import { texts, type McpClient, type Schema, type Tool, type ToolResult } from './mcp.ts'
 import { isRelayComment, stampOf } from './state.ts'
 
-export type Action = 'me' | 'search' | 'pull' | 'comments' | 'comment' | 'editComment' | 'review' | 'requestReview'
+export type Action = 'me' | 'search' | 'pull' | 'comments' | 'comment' | 'editComment' | 'review' | 'requestReview' | 'checks' | 'log'
 type Need = {
   title: string
   /** Known tool names, best first, compared without punctuation and with "pull request" as "pr". */
@@ -16,7 +17,7 @@ type Need = {
   /** What happens without it; undefined when PR Relay cannot work without it. */
   without?: string
 }
-type Arg = 'repo' | 'number' | 'query' | 'body' | 'commentId' | 'reviewers' | 'event'
+type Arg = 'repo' | 'number' | 'query' | 'body' | 'commentId' | 'reviewers' | 'event' | 'job'
 
 const NAMES: Record<Arg | 'owner' | 'page' | 'perPage' | 'sha' | 'comments' | 'mode', string[]> = {
   owner: ['owner', 'org', 'organization', 'repoowner', 'repositoryowner'],
@@ -27,7 +28,7 @@ const NAMES: Record<Arg | 'owner' | 'page' | 'perPage' | 'sha' | 'comments' | 'm
   commentId: ['commentid', 'id'],
   reviewers: ['reviewers', 'reviewer', 'usernames', 'logins', 'username'],
   event: ['event', 'reviewevent', 'reviewtype'],
-  page: ['page'], perPage: ['perpage', 'pagesize', 'limit'], sha: ['commitid', 'commitsha', 'sha'], comments: ['comments'],
+  page: ['page'], perPage: ['perpage', 'pagesize', 'limit'], sha: ['commitid', 'commitsha', 'sha', 'headsha', 'ref', 'gitref'], job: ['jobid', 'checkrunid'], comments: ['comments'],
   mode: ['method', 'action', 'operation']
 }
 export const NEEDS: Record<Action, Need> = {
@@ -38,7 +39,9 @@ export const NEEDS: Record<Action, Need> = {
   comment: { title: 'Post the status comment', names: ['addissuecomment', 'createissuecomment', 'addprcomment', 'createprcomment', 'commentonpr', 'commentonissue', 'addcomment', 'createcomment'], modes: ['create', 'add'], args: ['repo', 'number', 'body'] },
   editComment: { title: 'Update the status comment', names: ['updateissuecomment', 'editissuecomment', 'updateprcomment', 'editprcomment', 'updatecomment', 'editcomment'], modes: ['update', 'edit'], args: ['repo', 'commentId', 'body'], without: 'Every step is posted as a new comment instead.' },
   requestReview: { title: 'Ask for a review', names: ['requestprreviewers', 'requestreviewers', 'requestprreview', 'requestreview', 'addprreviewers', 'addreviewers', 'updatepr'], modes: ['requestreviewers', 'addreviewers', 'update'], args: ['repo', 'number', 'reviewers'] },
-  review: { title: 'Post the review', names: ['prreviewwrite', 'createprreview', 'submitprreview', 'createandsubmitprreview', 'addprreview', 'createreview', 'submitreview'], modes: ['create', 'submit'], args: ['repo', 'number', 'body', 'event'], without: 'The review is posted as a normal comment instead.' }
+  review: { title: 'Post the review', names: ['prreviewwrite', 'createprreview', 'submitprreview', 'createandsubmitprreview', 'addprreview', 'createreview', 'submitreview'], modes: ['create', 'submit'], args: ['repo', 'number', 'body', 'event'], without: 'The review is posted as a normal comment instead.' },
+  checks: { title: 'Read its checks', names: ['prread', 'getprcheckruns', 'getprchecks', 'listprchecks', 'getcheckruns', 'listcheckruns', 'getcheckrunsforref', 'listcheckrunsforref', 'getprstatus', 'getcombinedstatus', 'getcommitstatus', 'getchecks', 'listchecks'], modes: ['getcheckruns', 'getchecks', 'listcheckruns', 'getstatus'], args: ['repo'], without: 'PR Relay then says that you have to look at the checks yourself.' },
+  log: { title: 'Read the log of a failed check', names: ['getjoblogs', 'getjoblog', 'downloadjoblogs', 'getworkflowjoblogs', 'getcheckrunlogs', 'getcheckrunlog'], modes: ['getjoblogs', 'getlogs'], args: ['repo', 'job'], without: 'A failed check then waits for you, instead of being fixed by your agent.' }
 }
 const ACTIONS = Object.keys(NEEDS) as Action[]
 
@@ -63,7 +66,7 @@ function misfit(t: Tool, action: Action): string | null {
   const filled = new Set<string>()
   for (const arg of need.args) {
     const key = prop(t, arg)
-    if (!key) return arg === 'event' ? 'It cannot be told to comment without approving.' : `It has no input for the ${{ repo: 'repository', number: 'pull request number', query: 'search text', body: 'text', commentId: 'comment', reviewers: 'reviewer' }[arg]}.`
+    if (!key) return arg === 'event' ? 'It cannot be told to comment without approving.' : `It has no input for the ${{ repo: 'repository', number: 'pull request number', query: 'search text', body: 'text', commentId: 'comment', reviewers: 'reviewer', job: 'job' }[arg]}.`
     filled.add(key)
   }
   if (action === 'review' && props(t)[prop(t, 'event')!]!.enum && !oneOf(props(t)[prop(t, 'event')!], ['comment'])) return 'It cannot be told to comment without approving.'
@@ -71,6 +74,11 @@ function misfit(t: Tool, action: Action): string | null {
   if (mode && props(t)[mode]!.enum) {
     if (!oneOf(props(t)[mode], need.modes)) return 'It has no method for this.'
     filled.add(mode)
+  }
+  if (action === 'checks') {
+    const at = [prop(t, 'number'), prop(t, 'sha')].filter((k) => k !== undefined)
+    if (!at.length) return 'It has no input for the pull request number.'
+    for (const k of at) filled.add(k)
   }
   for (const extra of ['owner', 'page', 'perPage', 'sha'] as const) { const k = prop(t, extra); if (k) filled.add(k) }
   const more = (t.inputSchema?.required ?? []).find((r) => !filled.has(r) && props(t)[r]?.default === undefined && props(t)[r]?.const === undefined)
@@ -92,7 +100,7 @@ export function matchTools(tools: Tool[], picks: Picks = {}): Row[] {
 }
 export const missing = (rows: Row[]): Row[] => rows.filter((r) => r.required && r.problem)
 
-type Values = { ref?: PullRef; query?: string; body?: string; commentId?: number; reviewers?: string[]; page?: number; perPage?: number; sha?: string; comments?: LineComment[] }
+type Values = { ref?: PullRef; query?: string; body?: string; commentId?: number; reviewers?: string[]; page?: number; perPage?: number; sha?: string; job?: number; comments?: LineComment[] }
 
 export function toolArgs(t: Tool, action: Action, v: Values): Record<string, unknown> {
   const out: Record<string, unknown> = {}
@@ -105,9 +113,11 @@ export function toolArgs(t: Tool, action: Action, v: Values): Record<string, unk
     const split = prop(t, 'owner') !== undefined
     if (split) set('owner', owner)
     set('repo', split ? repo : v.ref.repo)
-    if (NEEDS[action].args.includes('number')) set('number', v.ref.number)
+    if (NEEDS[action].args.includes('number') || action === 'checks') set('number', v.ref.number)
   }
-  for (const k of ['query', 'body', 'commentId', 'page', 'perPage', 'sha', 'comments'] as const) set(k, v[k])
+  for (const k of ['query', 'body', 'commentId', 'page', 'perPage', 'sha', 'comments', 'job'] as const) set(k, v[k])
+  // Some servers answer with an address instead of the text, unless told not to.
+  if (action === 'log') { const key = Object.keys(props(t)).find((k) => flat(k) === 'returncontent'); if (key) out[key] = true }
   if (v.reviewers) {
     const s = types(props(t)[prop(t, 'reviewers')!])
     set('reviewers', s.includes('array') || !s.includes('string') ? v.reviewers : v.reviewers.join(','))
@@ -218,7 +228,8 @@ export class McpGitHub implements GitHub {
       headSha: String(sha), headRef: String(p.head.ref), headRepo: any(p.head.repo, 'full_name', 'fullName', 'nameWithOwner') ?? null, baseRef: String(p.base.ref),
       defaultBranch: any(p.base.repo, 'default_branch', 'defaultBranch') ?? '', cloneUrl: String(cloneUrl), updatedAt: String(any(p, 'updated_at', 'updatedAt') ?? ''),
       // Some servers leave the reviewers out; the search has already said whether I am one.
-      requested: Array.isArray(requested) ? requested.map(loginOf) : this.asked.has(refKey(ref)) ? [await this.me()] : []
+      requested: Array.isArray(requested) ? requested.map(loginOf) : this.asked.has(refKey(ref)) ? [await this.me()] : [],
+      mergeable: typeof p.mergeable === 'boolean' ? p.mergeable : /^(mergeable|conflicting)$/i.test(String(p.mergeable)) ? /^mergeable$/i.test(p.mergeable) : null
     }
   }
   /** Taken from the local copy instead: servers cut long answers short. */
@@ -269,5 +280,29 @@ export class McpGitHub implements GitHub {
   /** No server seen so far can take a request back. The hand-off itself says who reviews. */
   async cancelRequest(): Promise<void> {}
   async editsComments(): Promise<boolean> { return this.tool('editComment') !== null }
+  async checks(pull: Pull, sha = pull.headSha): Promise<Checks | null> {
+    const t = this.tool('checks')
+    if (!t || (sha !== pull.headSha && !prop(t, 'sha'))) return null
+    const ref = { repo: pull.repo, number: pull.number }
+    const mode = prop(t, 'mode')
+    const both = mode && props(t)[mode]!.enum?.filter((m) => ['getcheckruns', 'getstatus'].includes(flat(String(m))))
+    const read = async (over: object) => answers(await this.client.call(t.name, { ...toolArgs(t, 'checks', { ref, sha, perPage: 100 }), ...over }))
+    const roots = both && both.length === 2 ? (await Promise.all(both.map((m) => read({ [mode]: m })))).flat() : await read({})
+    // Names alone are not enough: an answer without any state is not understood, so nothing is claimed.
+    const runs = list(roots, (r) => typeof r.name === 'string' && typeof r.status === 'string')
+    const statuses = list(roots, (r) => typeof r.context === 'string' && typeof r.state === 'string')
+    if (!runs && !statuses) return null
+    const all = [...(runs ?? []).filter((r) => typeof r.status === 'string').map(fromRun), ...(statuses ?? []).filter((r) => typeof r.context === 'string').map(fromStatus)]
+    return { list: all, awaited: [], partial: !runs || !statuses || (find(roots, (v) => (typeof v.total_count === 'number' ? v.total_count : null)) ?? 0) > all.length }
+  }
+  async checkLog(pull: Pull, check: Check): Promise<string> {
+    const t = this.tool('log')
+    if (!t || check.id === null) return ''
+    const said = await this.client.call(t.name, toolArgs(t, 'log', { ref: { repo: pull.repo, number: pull.number }, job: check.id }))
+    // Inside an object, or as it is. An address of the log is not the log.
+    const inside = find(answers(said), (v) => { const l = any(v, 'logs_content', 'logsContent', 'logs', 'log', 'content', 'text'); return typeof l === 'string' ? l : null })
+    const log = inside ?? texts(said).filter((x) => !/^\s*[{[]/.test(x)).join('\n')
+    return /^\s*https?:\/\/\S+\s*$/.test(log) ? '' : log
+  }
   async people(): Promise<string[]> { return [] }
 }

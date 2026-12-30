@@ -1,6 +1,7 @@
 // Everything PR Relay needs from GitHub, and the first way in: the `gh` program. The other way,
 // an MCP server, is in mcp-github.ts.
 import { isRelayComment } from './state.ts'
+import type { Check, Checks } from './ready.ts'
 import { CommandError, run, type Env } from './exec.ts'
 
 export type PullRef = { repo: string; number: number }
@@ -18,6 +19,8 @@ export type Pull = PullRef & {
   cloneUrl: string
   updatedAt: string
   requested: string[]
+  /** Null while GitHub is still finding out, or when it does not say. */
+  mergeable: boolean | null
 }
 export type RelayComment = { id: number; body: string; author: string }
 export type Listed = PullRef & { title: string; updatedAt: string; url: string; author: string; /** Mine to send, also when an agent's account opened it. */ mine: boolean }
@@ -45,6 +48,10 @@ export interface GitHub {
   cancelRequest(ref: PullRef, login: string): Promise<void>
   /** False when every change has to be a new comment. */
   editsComments(): Promise<boolean>
+  /** The checks on one commit; null when they cannot be read. */
+  checks(pull: Pull, sha?: string): Promise<Checks | null>
+  /** What a failed check printed; empty when it cannot be read. Written by whatever the pull request ran. */
+  checkLog(pull: Pull, check: Check): Promise<string>
   /** Logins to suggest as reviewers. Only a convenience: empty when GitHub will not say. */
   people(repo: string): Promise<string[]>
 }
@@ -130,7 +137,7 @@ export class GhCli implements GitHub {
       state: p.merged ? 'merged' : p.state === 'open' ? 'open' : 'closed',
       headSha: p.head.sha, headRef: p.head.ref, headRepo: p.head.repo?.full_name ?? null, baseRef: p.base.ref,
       defaultBranch: p.base.repo.default_branch, cloneUrl: p.base.repo.clone_url, updatedAt: p.updated_at,
-      requested: (p.requested_reviewers ?? []).map((r: Json) => r.login)
+      requested: (p.requested_reviewers ?? []).map((r: Json) => r.login), mergeable: typeof p.mergeable === 'boolean' ? p.mergeable : null
     }
   }
   async diff(ref: PullRef): Promise<string> {
@@ -179,11 +186,66 @@ export class GhCli implements GitHub {
     await this.json(`repos/${ref.repo}/pulls/${ref.number}/requested_reviewers`, { method: 'DELETE', body: { reviewers: [login] } })
   }
   async editsComments(): Promise<boolean> { return true }
+  private needed = new Map<string, { at: number; names: string[] }>()
+  /** Checks the branch demands, from its protection and its rules. Not everybody may read them. */
+  private async required(pull: Pull): Promise<string[]> {
+    const key = `${pull.repo} ${pull.baseRef}`
+    const known = this.needed.get(key)
+    if (known && Date.now() - known.at < 600_000) return known.names
+    const branch = encodeURIComponent(pull.baseRef)
+    const [old, rules] = await Promise.all([
+      this.json(`repos/${pull.repo}/branches/${branch}`).then((b) => (b.protection?.required_status_checks?.contexts ?? []) as string[], () => []),
+      this.json(`repos/${pull.repo}/rules/branches/${branch}?per_page=100`).then((r: Json[]) => r.filter((x) => x.type === 'required_status_checks').flatMap((x) => (x.parameters?.required_status_checks ?? []).map((c: Json) => String(c.context))), () => [])
+    ])
+    const names = [...new Set([...old, ...rules])]
+    this.needed.set(key, { at: Date.now(), names })
+    return names
+  }
+  async checks(pull: Pull, sha = pull.headSha): Promise<Checks | null> {
+    assertRef(pull)
+    if (!/^[\w./-]+$/.test(sha)) return null
+    const at = `repos/${pull.repo}/commits/${encodeURIComponent(sha)}`
+    const refused = (e: unknown) => { if (/HTTP 40[34]|not accessible/i.test(String(e))) return null; throw e }
+    const runs = async () => {
+      const all: Json[] = []
+      for (let page = 1; page <= 5; page++) {
+        const got = await this.json(`${at}/check-runs?per_page=100&page=${page}`)
+        all.push(...got.check_runs)
+        if (all.length >= got.total_count || !got.check_runs.length) break
+      }
+      return all
+    }
+    const [own, statuses, names] = await Promise.all([runs().catch(refused), this.json(`${at}/status?per_page=100`).then((s) => s.statuses as Json[], refused), this.required(pull)])
+    if (!own && !statuses) return null
+    const list = [...(own ?? []).map(fromRun), ...(statuses ?? []).map(fromStatus)].map((c) => ({ ...c, required: names.includes(c.name) }))
+    return { list, awaited: names.filter((n) => !list.some((c) => c.name === n)), partial: !own || !statuses }
+  }
+  async checkLog(pull: Pull, check: Check): Promise<string> {
+    assertRef(pull)
+    if (check.id === null) return ''
+    const base = `repos/${pull.repo}`
+    // In GitHub Actions a check has the number of its job.
+    const log = await this.api(`${base}/actions/jobs/${check.id}/logs`).catch(() => '')
+    if (log.trim()) return log
+    const run = await this.json(`${base}/check-runs/${check.id}`).catch(() => null)
+    const notes = await this.json(`${base}/check-runs/${check.id}/annotations?per_page=50`).catch(() => [])
+    return [run?.output?.title, run?.output?.summary, run?.output?.text, ...(notes as Json[]).map((a) => `${a.path}:${a.start_line} ${a.annotation_level}: ${a.message}`)].filter(Boolean).join('\n')
+  }
   async people(repo: string): Promise<string[]> {
     assertRef({ repo, number: 1 })
     return (await this.json(`repos/${repo}/assignees?per_page=100`) as Json[]).filter((u) => u.type !== 'Bot').map((u) => String(u.login))
   }
 }
+
+/** GitHub calls a skipped or neutral check good enough to merge, so do we. */
+export const fromRun = (r: Json): Check => ({
+  name: String(r.name ?? ''), id: Number.isSafeInteger(Number(r.id)) && r.id ? Number(r.id) : null, url: r.html_url ?? r.details_url ?? null, required: false,
+  state: String(r.status).toLowerCase() !== 'completed' ? 'running' : ['success', 'neutral', 'skipped'].includes(String(r.conclusion).toLowerCase()) ? 'passed' : 'failed'
+})
+export const fromStatus = (s: Json): Check => ({
+  name: String(s.context ?? ''), id: null, url: s.target_url ?? null, required: false,
+  state: { success: 'passed', pending: 'running', expected: 'running' }[String(s.state).toLowerCase()] as Check['state'] ?? 'failed'
+})
 
 /** Lines of the new version that a review comment may point at, per file. */
 export function commentableLines(diff: string): Map<string, Set<number>> {

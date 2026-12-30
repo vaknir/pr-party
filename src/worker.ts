@@ -132,6 +132,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       return r
     }
     for (const v of ['you', ...MATES]) await mkdir(join(demoDir, v), { recursive: true })
+    world.runTests()
     const sides = { you: await side('you', [...MATES]), dana: await side('dana', [person]), omer: await side('omer', [person]) }
     const timer = setInterval(() => { for (const r of Object.values(sides)) void r.tick() }, DEMO_POLL_MS)
     demo = { sides, timer }
@@ -266,7 +267,7 @@ export function summarize(snap: Snapshot): { text: string; tone: 'neutral' | 'ac
   const asked = snap.items.filter((i) => i.invite && i.pullState === 'open')
   const needs = [...asked, ...live.filter((i) => i.hold || (i.state!.turn === 'person' && i.state!.ask?.who.toLowerCase() === me.toLowerCase()))]
   const working = live.filter((i) => i.run && !i.run.endedAt)
-  const ready = live.filter((i) => i.state!.turn === 'done')
+  const ready = live.filter((i) => i.state!.turn === 'done' && i.gate?.status === 'ready')
   if (needs.length) return { text: `Relay: ${needs.length} need${needs.length === 1 ? 's' : ''} you`, tone: 'warning', tooltip: needs.map((i) => i.key).join(', ') }
   if (working.length) return { text: `Relay: ${working[0]!.run!.job === 'review' ? 'reviewing' : 'fixing'} #${working[0]!.number}`, tone: 'accent', tooltip: working.map((i) => i.key).join(', ') }
   if (ready.length) return { text: `Relay: ${ready.length} ready`, tone: 'success', tooltip: ready.map((i) => i.key).join(', ') }

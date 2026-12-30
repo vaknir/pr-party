@@ -5,10 +5,11 @@ import { AgentError, type Activity, type Agent, type Job, type Running } from '.
 import type { Checkouts } from './checkout.ts'
 import type { Env } from './exec.ts'
 import { commentableLines, refKey, type GitHub, type LineComment, type Pull, type PullRef } from './github.ts'
-import { FIX_SCHEMA, REVIEW_SCHEMA, fixPrompt, reviewPrompt, testsFailedPrompt } from './prompts.ts'
+import { judge, naming, tellingPart, type Check, type Checks, type Gate } from './ready.ts'
+import { FIX_SCHEMA, REPAIR_SCHEMA, REVIEW_SCHEMA, checksPrompt, conflictPrompt, fixPrompt, reviewPrompt, testsFailedPrompt } from './prompts.ts'
 import {
   askAll, changeReviewers, merge, newAnswer, newId, newState, parseAnswer, parseComment, parseFinding, plain, logged, renderAnswer, renderComment, sameLogin, settle,
-  LOGIN, MAX_REVIEWERS, type Answer, type Choice, type Finding, type RelayState, type Result, type View
+  LOGIN, MAX_REVIEWERS, type Answer, type Choice, type Finding, type RelayState, type Repair, type Result, type View
 } from './state.ts'
 
 export type Settings = {
@@ -58,6 +59,8 @@ export type Item = {
   /** Both put together: the picture everybody sees. */
   state: View | null
   nudged: string[]
+  /** Once the agents are done: may it be merged? Each laptop asks for itself. */
+  gate: Gate | null
   hold: Hold | null
   /** The person pressed Start: skip the checks that only guard automatic starts. */
   forced: boolean
@@ -106,6 +109,8 @@ export type RelayDeps = {
 const MAX_ACTIVITY = 60
 const MAX_PARALLEL = 2
 const TEST_RETRIES = 2
+/** Tries at failed checks before a person is asked. */
+const MAX_REPAIRS = 2
 /** The turn has moved on while an agent was working: its result is not wanted any more. */
 class Moved extends Error {}
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 400)
@@ -138,7 +143,8 @@ export class Relay {
     const saved = (await this.d.store.get('relay')) as { items?: Item[]; notices?: Notice[]; day?: { date: string; runs: number } } | null
     for (const i of saved?.items ?? []) {
       if (i.run && !i.run.endedAt) i.run.endedAt = this.now()
-      if (!i.answers) Object.assign(i, { state: null, main: null, answers: [], sources: [], mainId: null, answerId: null, wrote: '', nudged: [], hold: null, updatedAt: '' })
+      if (!i.answers) Object.assign(i, { state: null, main: null, answers: [], sources: [], mainId: null, answerId: null, wrote: '', nudged: [], gate: null, hold: null, updatedAt: '' })
+      i.gate ??= null
       this.items.set(i.key, i)
     }
     this.notices = saved?.notices ?? []
@@ -207,7 +213,7 @@ export class Relay {
         if (!have || have.updatedAt !== row.updatedAt) stale.set(refKey(row), row)
       }
       for (const i of this.items.values()) {
-        const active = i.state && i.state.turn !== 'done'
+        const active = i.state && (i.state.turn !== 'done' || !i.gate || i.gate.status === 'waiting' || i.gate.status === 'failed')
         if (i.pullState === 'open' && (active || every)) stale.set(i.key, i)
       }
       const failures: string[] = []
@@ -235,7 +241,7 @@ export class Relay {
     const old = this.items.get(key)
     const item: Item = old ?? {
       key, repo: pull.repo, number: pull.number, title: '', url: '', author: '', updatedAt: '', pullState: 'open', headSha: '',
-      requested: [], state: null, main: null, answers: [], sources: [], mainId: null, answerId: null, wrote: '', nudged: [], hold: null, forced: false, pendingFocus: [], run: null
+      requested: [], state: null, main: null, answers: [], sources: [], mainId: null, answerId: null, wrote: '', nudged: [], gate: null, hold: null, forced: false, pendingFocus: [], run: null
     }
     const before = item.state
     Object.assign(item, {
@@ -257,6 +263,7 @@ export class Relay {
     this.announce(item, before)
     await this.keep(item)
     this.nudge(item)
+    await this.checkGate(item, pull)
     return item
   }
 
@@ -333,11 +340,77 @@ export class Relay {
   }
 
   /** Tells the person what changed on the other laptop since the last look. */
+  /** The agents are done, or a person was asked about the checks: what does GitHub say about the newest commit? */
+  private async checkGate(i: Item, pull: Pull): Promise<void> {
+    const s = i.state
+    if (!s || i.pullState !== 'open' || !(s.turn === 'done' || (s.turn === 'person' && s.repair))) { i.gate = null; return }
+    const before = i.gate
+    const since = before?.sha === pull.headSha ? before.since : this.now()
+    let checks: Checks | null = null
+    try { checks = await this.d.github.checks(pull) } catch { if (before?.sha === pull.headSha) return }
+    let mergeable = pull.mergeable
+    // Some MCP servers leave it out. A trial merge here answers it, for each commit about every five minutes.
+    if (mergeable === null && this.now() - since > 60_000) {
+      const had = this.trials.get(i.key)
+      if (had?.sha === pull.headSha && this.now() - had.at < 300_000) mergeable = had.clean
+      else {
+        const files = await this.d.checkouts.conflicts(pull).catch(() => null)
+        mergeable = files && files.length === 0
+        this.trials.set(i.key, { sha: pull.headSha, at: this.now(), clean: mergeable })
+      }
+    }
+    const gate = judge({ sha: pull.headSha, reviewedSha: s.reviewedSha, mergeable, base: pull.baseRef, checks, since, now: this.now() })
+    const waived = s.waived === gate.sha
+    if (gate.status === 'failed' && waived) gate.text += ` ${this.isMe(s.author) ? 'You' : s.author} decided to go on anyway.`
+    i.gate = gate
+    const same = before?.sha === gate.sha && before.status === gate.status
+    if (s.turn === 'done' && !same) {
+      if (gate.status === 'ready') this.tell('done', i, `Ready to merge: ${i.title}`, gate.text)
+      else if (gate.status === 'unknown') this.tell('done', i, `The review is done: ${i.title}`, gate.text)
+    }
+    if (!this.isMe(s.author) || i.main?.id !== s.id || i.main.old) return
+    if (s.turn === 'person') {
+      // Solved without us: somebody ran the check again, or resolved the conflict.
+      if (gate.status === 'ready') { await this.saveMain(i, { ...i.main, id: newId(), turn: 'done', ask: null, repair: null }); this.tell('done', i, `Ready to merge: ${i.title}`, gate.text) }
+      return
+    }
+    if (waived) return
+    if (gate.status === 'conflict') {
+      const files = await this.d.checkouts.conflicts(pull).catch(() => null)
+      const repair: Repair = { kind: 'conflict', sha: gate.sha, names: files ?? [] }
+      return this.askPerson(i, { repair }, this.login!, `It conflicts with ${pull.baseRef}${files?.length ? ` in ${naming(files)}` : ''}.`)
+    }
+    if (gate.status === 'failed') return this.checksFailed(i, pull, gate)
+  }
+  private trials = new Map<string, { sha: string; at: number; clean: boolean | null }>()
+
+  /** My agent gets a failed check only when it can do something about it. */
+  private async checksFailed(i: Item, pull: Pull, gate: Gate): Promise<void> {
+    const failed = gate.checks.filter((c) => c.state === 'failed')
+    const names = [...new Set(failed.map((c) => c.name))]
+    const repair: Repair = { kind: 'checks', sha: gate.sha, names }
+    const what = `${naming(names)} ${names.length > 1 ? 'fail' : 'fails'}`
+    if (i.main!.repairs >= MAX_REPAIRS) return this.askPerson(i, { repair }, this.login!, `${what} after ${MAX_REPAIRS} tries to fix it.`)
+    const base = await this.d.github.checks(pull, pull.baseRef).catch(() => null)
+    const broken = (n: string) => base?.list.some((c) => c.name === n && c.state === 'failed') === true
+    if (names.every(broken)) return this.askPerson(i, { repair }, this.login!, `${what}, and on ${pull.baseRef} too. This pull request may not be the cause.`)
+    if (!(await this.failures(pull, failed)).length) return this.askPerson(i, { repair }, this.login!, `${what}, and PR Relay cannot read why.`)
+    await this.saveMain(i, { ...i.main!, id: newId(), turn: 'author', repair, repairs: i.main!.repairs + 1 })
+    this.tell('info', i, `${what}: ${i.title}`, 'Your agent gets the error and fixes it.')
+  }
+  private async failures(pull: Pull, failed: Check[]): Promise<{ name: string; log: string }[]> {
+    const found: { name: string; log: string }[] = []
+    for (const c of failed.slice(0, 4)) {
+      const log = tellingPart(await this.d.github.checkLog(pull, c).catch(() => ''))
+      if (log.trim()) found.push({ name: c.name, log })
+    }
+    return found
+  }
+
   private announce(item: Item, before: View | null): void {
     const s = item.state
     if (!s || !before) return
-    if (s.turn === 'done' && before.turn !== 'done') this.tell('done', item, `Ready to merge: ${item.title}`, s.reviewers.length > 1 ? 'Nobody has anything left to raise.' : `${s.reviewers[0]}'s agent has nothing left to raise.`)
-    else if (s.turn === 'person' && s.ask && this.isMe(s.ask.who) && (before.turn !== 'person' || !this.isMe(before.ask?.who ?? ''))) this.tell('you', item, `Needs you: ${item.title}`, s.ask.why)
+    if (s.turn === 'person' && s.ask && this.isMe(s.ask.who) && (before.turn !== 'person' || !this.isMe(before.ask?.who ?? ''))) this.tell('you', item, `Needs you: ${item.title}`, s.ask.why)
     if (!this.isMe(s.author) || s.turn !== 'reviewer') return
     for (const r of s.reviews) {
       const was = before.id === s.id ? before.reviews.find((x) => sameLogin(x.login, r.login))?.status : undefined
@@ -568,7 +641,7 @@ export class Relay {
     await this.saveAnswer(i, { ...this.myAnswer(i)!, working: null, result: done })
     const s = i.state!
     const open = s.findings.filter((f) => f.status === 'open').length
-    if (s.turn === 'done') this.tell('done', i, `Ready to merge: ${i.title}`, 'Your agent has nothing left to raise.')
+    if (s.turn === 'done') this.tell('info', i, 'Review finished: nothing left to raise', `Next, the checks: ${i.title}`)
     else if (s.turn === 'person') this.tell('you', i, `${this.isMe(s.ask!.who) ? 'Needs you' : `Needs ${s.ask!.who}`}: ${i.title}`, s.ask!.why)
     else if (s.turn === 'reviewer') this.tell('info', i, `Review finished: ${count(fresh.length, 'finding')}`, `Waiting for ${s.reviews.filter((x) => x.status !== 'finished').map((x) => x.login).join(' and ')}: ${i.title}`)
     else this.tell('info', i, `Review finished: ${count(open, 'finding')}`, `${s.author}'s agent is next: ${i.title}`)
@@ -603,22 +676,11 @@ export class Relay {
     if (!pull.headRepo || !sameLogin(pull.headRepo, pull.repo)) throw new Error('This pull request comes from a fork, or GitHub does not say where it comes from. PR Relay only pushes to branches of the same repository.')
     this.step(i, 'Getting a separate copy of the code')
     const { dir } = await this.d.checkouts.open(pull, 'fix')
+    if (state.repair) return this.repair(i, pull, dir, state.repair)
     const open = state.findings.filter((f) => f.status === 'open')
-    let result = await this.runAgent(i, { job: 'fix', dir, prompt: fixPrompt({ pull, state }), schema: FIX_SCHEMA })
     const command = this.settings.testCommand.trim()
-    if (command) {
-      for (let attempt = 0; ; attempt++) {
-        this.step(i, `Running ${command}`)
-        const tests = await this.d.checkouts.runTests(dir, command)
-        if (this.stopping.has(i.key)) throw new AgentError('stopped', 'Stopped')
-        if (tests.ok) break
-        if (attempt >= TEST_RETRIES) {
-          return this.askPerson(i, {}, this.login!, `Tests still fail after ${TEST_RETRIES + 1} tries. Nothing was pushed; the changes are in ${this.login}'s separate copy.`)
-        }
-        this.step(i, 'Tests failed, trying again')
-        result = await this.runAgent(i, { job: 'fix', dir, prompt: testsFailedPrompt(command, tests.output), schema: FIX_SCHEMA, resume: result.sessionId ?? undefined })
-      }
-    }
+    const result = await this.untilTestsPass(i, dir, fixPrompt({ pull, state }), FIX_SCHEMA)
+    if (!result) return
     const out = readFix(result.output)
     this.step(i, 'Pushing the fix')
     const sha = await this.d.checkouts.commitAndPush(pull, dir, `${out.summary || 'Address review findings'}\n\nPR Relay, round ${state.round}`)
@@ -638,6 +700,64 @@ export class Relay {
     await this.saveMain(i, { ...askAll({ ...i.main!, ...done }, this.stamp()), id: newId() })
     await this.request(i, i.main!.asked)
     this.tell('info', i, 'Fix pushed', `Next: ${i.main!.asked.map((r) => `${r}'s agent`).join(' and ')}. ${i.title}`)
+  }
+
+  /** Runs the agent, and again while the person's own test command fails. Null when a person was asked instead. */
+  private async untilTestsPass(i: Item, dir: string, prompt: string, schema: object) {
+    let result = await this.runAgent(i, { job: 'fix', dir, prompt, schema })
+    const command = this.settings.testCommand.trim()
+    for (let attempt = 0; command && rec(result.output).result !== 'not-ours'; attempt++) {
+      this.step(i, `Running ${command}`)
+      const tests = await this.d.checkouts.runTests(dir, command)
+      if (this.stopping.has(i.key)) throw new AgentError('stopped', 'Stopped')
+      if (tests.ok) break
+      if (attempt >= TEST_RETRIES) {
+        await this.askPerson(i, {}, this.login!, `Tests still fail after ${TEST_RETRIES + 1} tries. Nothing was pushed; the changes are in ${this.login}'s separate copy.`)
+        return null
+      }
+      this.step(i, 'Tests failed, trying again')
+      result = await this.runAgent(i, { job: 'fix', dir, prompt: testsFailedPrompt(command, tests.output), schema, resume: result.sessionId ?? undefined })
+    }
+    return result
+  }
+
+  /** Failed checks, or a conflict a person wanted solved. What changes is reviewed again. */
+  private async repair(i: Item, pull: Pull, dir: string, repair: Repair): Promise<void> {
+    let prompt: string
+    let files: string[] = []
+    if (repair.kind === 'conflict') {
+      this.step(i, `Merging ${pull.baseRef}`)
+      files = await this.d.checkouts.startMerge(pull, dir)
+      prompt = conflictPrompt({ pull, files })
+    } else {
+      this.step(i, `Reading why ${naming(repair.names)} failed`)
+      const now = await this.d.github.checks(pull)
+      const failed = await this.failures(pull, now?.list.filter((c) => c.state === 'failed') ?? [])
+      // Run again meanwhile, or pushed over: the next look decides.
+      if (!failed.length) return this.saveMain(i, { ...i.main!, id: newId(), working: false, turn: 'done', repair: null })
+      prompt = checksPrompt({ pull, base: pull.baseRef, failed })
+    }
+    let reply = ''
+    let summary = `Merge ${pull.baseRef}`
+    if (repair.kind === 'checks' || files.length) {
+      const result = await this.untilTestsPass(i, dir, prompt, REPAIR_SCHEMA)
+      if (!result) return
+      const out = rec(result.output)
+      reply = s(out.reply, 400).replace(/\s+/g, ' ').trim()
+      if (repair.kind === 'checks') summary = s(out.summary, 200).replace(/\s+/g, ' ').trim() || `Fix ${naming(repair.names)}`
+      if (out.result !== 'fixed') return this.askPerson(i, {}, this.login!, `${this.login}'s agent could not solve ${repair.kind === 'checks' ? `the failure of ${naming(repair.names)}` : 'the conflict'} here. ${reply}`)
+      const left = await this.d.checkouts.unresolved(dir, files)
+      if (left.length) return this.askPerson(i, {}, this.login!, `${naming(left)} still ${left.length > 1 ? 'have' : 'has'} conflicts after ${this.login}'s agent tried.`)
+    }
+    this.step(i, 'Pushing the fix')
+    const sha = await this.d.checkouts.commitAndPush(pull, dir, `${summary}\n\nPR Relay`)
+    if (!sha) return this.askPerson(i, {}, this.login!, `${this.login}'s agent did not change anything. ${reply}`)
+    i.headSha = sha
+    const now = this.stamp()
+    const main = { ...i.main!, tests: this.settings.testCommand.trim() ? 'passed' as const : 'not-run' as const, log: logged(i.main!, { at: now, who: this.login!, what: 'fixed', round: i.main!.round }) }
+    await this.saveMain(i, { ...askAll(main, now), id: newId() })
+    await this.request(i, i.main!.asked)
+    this.tell('info', i, repair.kind === 'checks' ? `Fix for ${naming(repair.names)} pushed` : 'Conflict resolved and pushed', `Next: ${i.main!.asked.map((r) => `${r}'s agent`).join(' and ')} look${i.main!.asked.length > 1 ? '' : 's'} at it. ${i.title}`)
   }
 
   private async askPerson(i: Item, change: Partial<RelayState>, who: string, why: string): Promise<void> {
@@ -786,7 +906,7 @@ export class Relay {
     const i = await this.refresh(this.item(key))
     const s = i.state
     if (!s || !i.main || s.turn !== 'person' || i.pullState !== 'open') throw new Error('Nothing is waiting for a decision here any more')
-    if (choice === 'fix' && !s.findings.some((f) => f.status !== 'fixed')) throw new Error('There is nothing left to fix')
+    if (choice === 'fix' && !s.repair && !s.findings.some((f) => f.status !== 'fixed')) throw new Error('There is nothing left to fix')
     const text = note.trim().slice(0, 600)
     if (this.isMe(s.author)) {
       const next = settle(s, this.login!, choice, text, this.stamp())

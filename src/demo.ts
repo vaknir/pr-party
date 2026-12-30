@@ -3,6 +3,8 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { run, type Env } from './exec.ts'
+import type { Check, Checks } from './ready.ts'
+import { trialMerge } from './checkout.ts'
 import type { GitHub, LineComment, Pull, PullRef, RelayComment } from './github.ts'
 import { sameLogin } from './state.ts'
 
@@ -19,6 +21,9 @@ export class LocalGitHub {
   private readonly dir: string
   private readonly env: Env
   data: Data = { seq: 0, pulls: [] }
+  /** The pretend checks. None, unless somebody sets them. */
+  ci: (sha: string) => Checks | Promise<Checks> = () => ({ list: [], awaited: [], partial: false })
+  logs = new Map<string, string>()
   constructor(dir: string, env: Env, repo = 'demo/coffee-shop') {
     this.dir = dir
     this.env = env
@@ -55,6 +60,20 @@ export class LocalGitHub {
     await this.save()
     return { repo: this.repo, number: 1 }
   }
+  /** Somebody else's commit on another branch, which is made when it is not there. */
+  async pushTo(branch: string, files: Record<string, string>, from = 'main'): Promise<void> {
+    const dir = join(this.dir, `push-${branch}`)
+    const known = await this.git(this.origin, 'rev-parse', '--verify', '-q', `refs/heads/${branch}`).then(() => true, () => false)
+    await this.git(this.origin, 'worktree', 'add', '--detach', dir, `refs/heads/${known ? branch : from}`)
+    for (const [path, text] of Object.entries(files)) {
+      await mkdir(join(dir, path, '..'), { recursive: true })
+      await writeFile(join(dir, path), text)
+    }
+    await this.git(dir, 'add', '-A')
+    await this.git(dir, 'commit', '-qm', `Change ${branch}`)
+    await this.git(this.origin, 'update-ref', `refs/heads/${branch}`, await this.git(dir, 'rev-parse', 'HEAD'))
+    await this.git(this.origin, 'worktree', 'remove', '--force', dir)
+  }
   async open(): Promise<boolean> {
     try { this.data = JSON.parse(await readFile(join(this.dir, 'github.json'), 'utf8')); return true } catch { return false }
   }
@@ -75,6 +94,29 @@ export class LocalGitHub {
     await this.save()
   }
 
+  /** One real check for the trial: the project's own tests, run on this computer for every commit. */
+  runTests(): void {
+    const seen = new Map<string, Check['state']>()
+    this.ci = (sha) => {
+      if (!seen.has(sha)) {
+        seen.set(sha, 'running')
+        void (async () => {
+          const dir = join(this.dir, `ci-${sha.slice(0, 8)}`)
+          await rm(dir, { recursive: true, force: true })
+          await this.git(this.origin, 'worktree', 'prune')
+          await this.git(this.origin, 'worktree', 'add', '--detach', dir, sha)
+          const wait = new Promise((r) => setTimeout(r, 2500)) // long enough to be seen
+          const out = await run('npm', ['test'], { cwd: dir, env: { ...this.env, CI: '1' } }).then((r) => ({ ok: true, text: r.stdout }), (e) => ({ ok: false, text: `${e.stdout ?? ''}${e.stderr ?? e}` }))
+          await wait
+          this.logs.set('tests', out.text)
+          seen.set(sha, out.ok ? 'passed' : 'failed')
+          await rm(dir, { recursive: true, force: true })
+        })().catch((e) => { this.logs.set('tests', String(e)); seen.set(sha, 'failed') })
+      }
+      return { list: [{ name: 'tests', state: seen.get(sha)!, id: 1, url: null, required: true }], awaited: [], partial: false }
+    }
+  }
+
   as(login: string): GitHub {
     const stamp = (n: number) => new Date(Date.UTC(2026, 0, 1) + n * 1000).toISOString()
     const pull = async (ref: PullRef): Promise<Pull> => {
@@ -84,7 +126,8 @@ export class LocalGitHub {
         repo: this.repo, number: p.number, title: p.title, body: p.body, url: `https://github.com/${this.repo}/pull/${p.number}`,
         author: p.author, state: 'open', headSha: await this.git(this.origin, 'rev-parse', `refs/heads/${p.branch}`),
         headRef: p.branch, headRepo: this.repo, baseRef: 'main', defaultBranch: 'main', cloneUrl: this.origin,
-        updatedAt: stamp(p.updated), requested: [...p.requested]
+        updatedAt: stamp(p.updated), requested: [...p.requested],
+        mergeable: (await trialMerge((...a) => this.git(this.origin, ...a), 'refs/heads/main', `refs/heads/${p.branch}`))?.length === 0
       }
     }
     return {
@@ -114,6 +157,8 @@ export class LocalGitHub {
       }),
       people: async () => [],
       editsComments: async () => true,
+      checks: async (p, sha = p.headSha) => this.ci(sha),
+      checkLog: async (_p, check) => this.logs.get(check.name) ?? '',
       cancelRequest: (ref, who) => this.change(ref, (p) => { p.requested = p.requested.filter((x) => !sameLogin(x, who)) }),
       requestReview: (ref, who) => this.change(ref, (p) => { p.requested = [...new Set([...p.requested, who])] })
     }

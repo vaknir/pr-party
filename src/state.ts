@@ -45,9 +45,16 @@ export type RelayState = {
   tests: 'passed' | 'not-run'
   /** The commit the last review looked at. */
   reviewedSha: string | null
+  /** Not a finding but something GitHub says: failed checks, or a conflict with the base branch. */
+  repair: Repair | null
+  /** How often the agent has tried that since a person last decided. */
+  repairs: number
+  /** The commit whose failed checks or conflict a person has taken on. */
+  waived: string | null
   log: Step[]
   updatedAt: string
 }
+export type Repair = { kind: 'checks' | 'conflict'; sha: string; names: string[] }
 /** What happened, for people. Nothing is decided from it. */
 export type Step = { at: string; who: string; what: 'asked' | 'started' | 'reviewed' | 'fixing' | 'fixed' | 'removed' | 'decided'; round: number }
 export type Result = {
@@ -91,7 +98,7 @@ export function newState(input: { author: string; reviewers: string[]; focus: Fo
   return {
     v: 2, id: newId(), author: input.author, reviewers: [...input.reviewers], asked: [...input.reviewers], round: 1, maxRounds: MAX_ROUNDS,
     turn: 'reviewer', working: false, ask: null, focus: input.focus, checked: [], notChecked: [],
-    findings: [], summary: '', tests: 'not-run', reviewedSha: null, updatedAt: input.now,
+    findings: [], summary: '', tests: 'not-run', reviewedSha: null, repair: null, repairs: 0, waived: null, updatedAt: input.now,
     log: input.reviewers.map((who) => ({ at: input.now, who, what: 'asked', round: 1 }))
   }
 }
@@ -117,7 +124,7 @@ export function collect(s: RelayState, results: { login: string; result: Result 
     return { ...f, status: v.resolved ? 'fixed' : f.status === 'disputed' ? 'disputed' : 'open', reply: v.note || f.reply }
   })
   const out: RelayState = {
-    ...s, id: `${s.id}c`, working: false, ask: null,
+    ...s, id: `${s.id}c`, working: false, ask: null, repair: null,
     findings: [...earlier, ...results.flatMap((r) => r.result.findings)].slice(-60),
     // Somebody added at the end looks alone: what the others checked still counts.
     checked: [...(all ? [] : s.checked), ...results.flatMap(({ login, result }) => result.checked.map(sign(login)))],
@@ -146,7 +153,8 @@ const counts = (f: Finding, round: number) => f.status === 'open' && (round === 
 /** A person settles what the agents could not. */
 export function settle(s: RelayState, who: string, choice: Choice, note: string, at: string): RelayState {
   const out: RelayState = { ...s, id: `${s.id}d`, ask: null, working: false, log: logged(s, { at, who, what: 'decided', round: s.round }), focus: note ? [...s.focus, { by: who, text: note }] : s.focus }
-  if (choice === 'done') return { ...out, turn: 'done' }
+  if (choice === 'done') return { ...out, turn: 'done', repair: null, waived: s.repair?.sha ?? s.waived }
+  if (choice === 'fix' && s.repair) return { ...out, turn: 'author', repairs: 0 }
   if (choice === 'fix') {
     out.findings = s.findings.map((f) => (f.status === 'disputed' ? { ...f, status: 'open', reply: `${who} decided this should be fixed.` } : f))
     return { ...out, turn: 'author', maxRounds: Math.max(s.maxRounds, s.round + 1) }
@@ -158,7 +166,7 @@ export function settle(s: RelayState, who: string, choice: Choice, note: string,
 export function askAll(s: RelayState, at: string, asked = s.reviewers): RelayState {
   const round = s.round + 1
   return {
-    ...s, turn: 'reviewer', working: false, ask: null, round, maxRounds: Math.max(s.maxRounds, round), asked: [...asked],
+    ...s, turn: 'reviewer', working: false, ask: null, repair: null, round, maxRounds: Math.max(s.maxRounds, round), asked: [...asked],
     log: logged(s, ...asked.map((who): Step => ({ at, who, what: 'asked', round })))
   }
 }
@@ -235,10 +243,10 @@ export function plain(text: string, max = 400): string {
 const names = (list: string[], write = (l: string) => plain(l)) => list.map(write).join(list.length === 2 ? ' and ' : ', ')
 
 function headline(s: View): string {
-  if (s.turn === 'done') return `**Done.** ${s.reviewers.length > 1 ? 'Nobody\u2019s agent has' : `${plain(s.reviewers[0]!)}'s agent has nothing`}${s.reviewers.length > 1 ? ' anything' : ''} left to raise. A person merges.`
+  if (s.turn === 'done') return `**Done.** ${s.reviewers.length > 1 ? 'Nobody\u2019s agent has' : `${plain(s.reviewers[0]!)}'s agent has nothing`}${s.reviewers.length > 1 ? ' anything' : ''} left to raise. A person merges, once the checks pass.`
   if (s.turn === 'person') return `**Needs a person: ${plain(s.ask?.who ?? s.author)}.** ${plain(s.ask?.why ?? '')}`
   // Checked logins, so real mentions: GitHub tells a teammate who does not have PR Relay too.
-  if (s.turn === 'author') return s.working ? `**${plain(s.author)}'s agent is fixing**` : `**Your turn: @${s.author}**`
+  if (s.turn === 'author') return s.working ? `**${plain(s.author)}'s agent is fixing${s.repair ? (s.repair.kind === 'checks' ? ' a failed check' : ' a merge conflict') : ''}**` : `**Your turn: @${s.author}**`
   const waiting = s.reviews.filter((r) => r.status === 'waiting').map((r) => r.login)
   const working = s.reviews.filter((r) => r.status === 'working').map((r) => r.login)
   return [working.length && `**${names(working, (l) => `${plain(l)}'s`)} ${working.length > 1 ? 'agents are' : 'agent is'} reviewing**`, waiting.length && `**Your turn: ${names(waiting, (l) => `@${l}`)}**`].filter(Boolean).join('\n')
@@ -316,6 +324,11 @@ const ID = /^[\w-]{1,40}$/
 const WHAT = new Set<string>(['asked', 'started', 'reviewed', 'fixing', 'fixed', 'removed', 'decided'])
 const date = (v: unknown) => (Number.isNaN(Date.parse(str(v, 40))) ? '' : new Date(str(v, 40)).toISOString())
 const shaOf = (v: unknown) => { const sha = str(v, 64); return /^[0-9a-f]{7,64}$/.test(sha) ? sha : null }
+const repairOf = (v: unknown): Repair | null => {
+  const r = rec(v)
+  const sha = shaOf(r.sha)
+  return sha && (r.kind === 'checks' || r.kind === 'conflict') ? { kind: r.kind, sha, names: strings(r.names) } : null
+}
 function hidden(body: string, open: string): Record<string, unknown> | null {
   if (!body.startsWith(open)) return null
   const end = body.indexOf(CLOSE)
@@ -346,6 +359,7 @@ export function parseComment(body: string): (RelayState & { old?: true }) | null
     checked: strings(raw.checked), notChecked: strings(raw.notChecked),
     findings: findings(raw.findings).map((f) => (has(reviewers, f.by) ? f : { ...f, by: reviewers[0]! })),
     summary: str(raw.summary, 3000), tests: raw.tests === 'passed' ? 'passed' : 'not-run', reviewedSha: shaOf(raw.reviewedSha),
+    repair: repairOf(raw.repair), repairs: int(raw.repairs, 0, 50) ?? 0, waived: shaOf(raw.waived),
     log: (Array.isArray(raw.log) ? raw.log : []).slice(-MAX_STEPS).map((x) => rec(x)).filter((x) => LOGIN.test(str(x.who, 100)) && WHAT.has(str(x.what, 20)) && date(x.at))
       .map((x) => ({ at: date(x.at), who: str(x.who, 100), what: x.what as Step['what'], round: int(x.round, 1, 50) ?? 1 })),
     updatedAt: str(raw.updatedAt, 40), ...(old ? { old: true as const } : {})
