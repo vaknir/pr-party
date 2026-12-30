@@ -18,6 +18,8 @@ export type Settings = {
   dailyRuns: number
   testCommand: string
   model: string
+  /** Start although GitHub does not say who last edited the hand-off. */
+  allowUnknownEditor?: boolean
 }
 export type Hold = { kind: 'manual' | 'limit' | 'login' | 'error' | 'trust' | 'stopped'; text: string }
 export type RunInfo = {
@@ -276,13 +278,14 @@ export class Relay {
   private launch(i: Item, job: Job): void {
     this.running.set(i.key, null)
     if (this.day.date !== this.today()) this.day = { date: this.today(), runs: 0 }
+    let started: RelayState | null = null
     const work = (async () => {
       const forced = i.forced
       try {
         // Whoever edited the comment last wrote the instructions, so they must be on the team too.
         if (!forced && i.commentId !== null) {
           const editor = await this.d.github.lastEditor(i, i.commentId).catch(() => null)
-          if (!editor || !this.trusted(editor)) {
+          if (editor ? !this.trusted(editor) : !this.settings.allowUnknownEditor) {
             this.holdBack(i, 'trust', editor
               ? `${editor} changed the hand-off and is not one of your teammates. Read it before you start.`
               : 'GitHub did not say who last changed the hand-off. Read it before you start.')
@@ -296,12 +299,13 @@ export class Relay {
         state.focus.push(...i.pendingFocus.splice(0).map((text) => ({ by: this.login!, text })))
         state.working = true
         await this.save(i, state)
+        started = structuredClone(state)
         this.tell('start', i, job === 'review' ? 'Your agent started reviewing' : 'Your agent started fixing')
         if (job === 'review') await this.review(i, state)
         else await this.fix(i, state)
         i.forced = false
       } catch (e) {
-        await this.failed(i, e)
+        await this.failed(i, e, started)
       } finally {
         if (i.run) i.run.endedAt = this.now()
         this.running.delete(i.key)
@@ -313,14 +317,12 @@ export class Relay {
     void work.finally(() => this.jobs.delete(work))
   }
 
-  private async failed(i: Item, e: unknown): Promise<void> {
+  private async failed(i: Item, e: unknown, started: RelayState | null): Promise<void> {
     const kind = e instanceof AgentError ? e.kind : 'failed'
     // On shutdown the comment keeps saying "working": the next start picks the turn up again.
     if (this.closed) return
-    if (i.state?.working) {
-      i.state.working = false
-      await this.save(i, i.state).catch(() => {})
-    }
+    // Back to how the run found it, and the other side hears that nobody is working on it now.
+    if (started) await this.save(i, { ...started, working: false, updatedAt: i.state!.updatedAt }).catch(() => {})
     if (kind === 'stopped') { i.hold = { kind: 'stopped', text: 'You stopped the agent.' }; i.forced = false }
     else this.holdBack(i, kind === 'login' ? 'login' : 'error', errorText(e))
   }
@@ -374,7 +376,8 @@ export class Relay {
     const pull = await gh.pull(i)
     this.step(i, 'Getting a separate copy of the code')
     const { dir, headSha } = await this.d.checkouts.open(pull, 'review')
-    const [diff, rules] = await Promise.all([gh.diff(pull), this.d.checkouts.baseFile(pull, 'REVIEW.md')])
+    const rules = await this.d.checkouts.baseFile(pull, 'REVIEW.md')
+    const diff = (await gh.diff(pull)) ?? (await this.d.checkouts.diff(pull, dir))
     const lines = commentableLines(diff)
     i.run!.changedFiles = [...lines.keys()]
     const result = await this.runAgent(i, { job: 'review', dir, prompt: reviewPrompt({ pull: { ...pull, headSha }, state, diff, rules }), schema: REVIEW_SCHEMA })
@@ -432,7 +435,7 @@ export class Relay {
 
   private async fix(i: Item, state: RelayState): Promise<void> {
     const pull = await this.d.github.pull(i)
-    if (!pull.headRepo || !sameLogin(pull.headRepo, pull.repo)) throw new Error('This pull request comes from a fork. PR Relay only pushes to branches of the same repository.')
+    if (!pull.headRepo || !sameLogin(pull.headRepo, pull.repo)) throw new Error('This pull request comes from a fork, or GitHub does not say where it comes from. PR Relay only pushes to branches of the same repository.')
     this.step(i, 'Getting a separate copy of the code')
     const { dir } = await this.d.checkouts.open(pull, 'fix')
     const open = state.findings.filter((f) => f.status === 'open')

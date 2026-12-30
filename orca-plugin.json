@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "pr-relay",
   "name": "PR Relay",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Hand a pull request to a teammate's agent and always see whose turn it is.",
   "license": "MIT",
   "engines": { "orca": ">=1.4.291" },
@@ -76,7 +76,22 @@
         "title": "GitHub host",
         "type": "string",
         "default": "github.com",
-        "placeholder": "github.example.com"
+        "placeholder": "github.example.com",
+        "description": "Used with gh. An MCP server knows its own host."
+      },
+      {
+        "key": "mcpServer",
+        "title": "MCP server for GitHub",
+        "description": "Empty uses gh. Easier to choose in the panel, under GitHub access, which also checks the server's tools.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "allowUnknownEditor",
+        "title": "Start even if the last editor is unknown",
+        "description": "MCP servers usually cannot say who last edited a hand-off, so you press Start each time. On: your agent starts anyway. Anyone who can write to the repository could then change what it is asked to do.",
+        "type": "boolean",
+        "default": false
       }
     ]
   },

@@ -1,5 +1,5 @@
-// Everything PR Relay needs from GitHub. `gh` is the first way in; an approved MCP server or
-// another client can take its place by implementing `GitHub`.
+// Everything PR Relay needs from GitHub, and the first way in: the `gh` program. The other way,
+// an MCP server, is in mcp-github.ts.
 import { CommandError, run, type Env } from './exec.ts'
 
 export type PullRef = { repo: string; number: number }
@@ -27,7 +27,8 @@ export interface GitHub {
   /** Open pull requests waiting for my review, and my own. */
   involvingMe(): Promise<Listed[]>
   pull(ref: PullRef): Promise<Pull>
-  diff(ref: PullRef): Promise<string>
+  /** Null: take it from the local copy. */
+  diff(ref: PullRef): Promise<string | null>
   relayComments(ref: PullRef): Promise<RelayComment[]>
   /** Login of whoever last changed the comment; null when GitHub will not say. */
   lastEditor(ref: PullRef, commentId: number): Promise<string | null>

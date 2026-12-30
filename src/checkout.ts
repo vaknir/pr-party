@@ -11,6 +11,8 @@ export interface Checkouts {
   baseFile(pull: Pull, path: string): Promise<string | null>
   /** Commits what changed and pushes it to the pull request's branch. Null when nothing changed. */
   commitAndPush(pull: Pull, dir: string, message: string): Promise<string | null>
+  /** What the pull request changes, from the local copy. */
+  diff(pull: Pull, dir: string): Promise<string>
   runTests(dir: string, command: string): Promise<{ ok: boolean; output: string }>
 }
 
@@ -20,11 +22,13 @@ export class GitCheckouts implements Checkouts {
   private readonly root: string
   private readonly env: () => Promise<Env>
   private readonly findClone: (pull: Pull) => Promise<string | null>
+  private readonly viaGh: () => Promise<boolean>
   private host = ''
-  constructor(root: string, env: () => Promise<Env>, findClone: (pull: Pull) => Promise<string | null>) {
+  constructor(root: string, env: () => Promise<Env>, findClone: (pull: Pull) => Promise<string | null>, viaGh = async () => true) {
     this.root = root
     this.env = env
     this.findClone = findClone
+    this.viaGh = viaGh
   }
 
   // Git hooks are off: a pull request can contain hook scripts, and a checkout would run them.
@@ -39,7 +43,7 @@ export class GitCheckouts implements Checkouts {
     }
   }
 
-  /** Over HTTPS, Git signs in as the account `gh` uses, whatever else is saved on this computer. */
+  /** Over HTTPS, Git signs in as the account `gh` uses. With an MCP server, `gh` is left alone and Git uses its own login. */
   private credentials(): string[] {
     if (!this.host) return []
     const key = `credential.https://${this.host}.helper`
@@ -53,7 +57,7 @@ export class GitCheckouts implements Checkouts {
   }
 
   private async clone(pull: Pull): Promise<string> {
-    this.host = /^https:\/\/([\w.-]+(?::\d+)?)\//.exec(pull.cloneUrl)?.[1] ?? ''
+    this.host = !(await this.viaGh()) ? '' : /^https:\/\/([\w.-]+(?::\d+)?)\//.exec(pull.cloneUrl)?.[1] ?? ''
     const known = await this.findClone(pull)
     if (known) return known
     const dir = join(this.root, 'repos', pull.repo.replace('/', '__'))
@@ -100,13 +104,20 @@ export class GitCheckouts implements Checkouts {
   }
 
   async commitAndPush(pull: Pull, dir: string, message: string): Promise<string | null> {
-    if (pull.headRef === pull.baseRef || pull.headRef === pull.defaultBranch) throw new Error('Refusing to push to a shared branch')
+    const shared = pull.defaultBranch || /^ref: refs\/heads\/(\S+)\s+HEAD/m.exec(await this.git(dir, 'ls-remote', '--symref', await this.remote(dir, pull), 'HEAD'))?.[1]
+    if (!shared || pull.headRef === pull.baseRef || pull.headRef === shared) throw new Error('Refusing to push to a shared branch')
     await this.git(dir, 'add', '-A')
     if (!(await this.git(dir, 'status', '--porcelain'))) return null
     await this.git(dir, 'commit', '--no-verify', '-m', message)
     // No force: if somebody pushed meanwhile, this fails and a person hears about it.
     await this.git(dir, 'push', '--no-verify', await this.remote(dir, pull), `HEAD:refs/heads/${pull.headRef}`)
     return this.git(dir, 'rev-parse', 'HEAD')
+  }
+
+  async diff(pull: Pull, dir: string): Promise<string> {
+    const base = `refs/pr-relay/base-${pull.number}`
+    await this.git(dir, 'fetch', '--no-tags', await this.remote(dir, pull), `+refs/heads/${pull.baseRef}:${base}`)
+    return this.git(dir, 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', `${base}...HEAD`)
   }
 
   async runTests(dir: string, command: string): Promise<{ ok: boolean; output: string }> {
@@ -126,9 +137,9 @@ export class GitCheckouts implements Checkouts {
 export function signInHelp(e: unknown, host: string): Error | null {
   if (!(e instanceof CommandError)) return null
   const ssh = /([\w.-]+@[\w.-]+): Permission denied \(|Host key verification failed/.exec(e.stderr)
-  if (ssh) return new Error(`Git could not sign in with your SSH key. See why with: ssh -T ${ssh[1] ?? `git@${host || 'github.com'}`}`)
+  if (ssh) return new Error(`Git could not sign in with your SSH key. See why with: ssh -T ${ssh[1] ?? `git@${host || 'your GitHub host'}`}`)
   if (/could not read (Username|Password)|Authentication failed|Invalid username or (password|token)/i.test(e.stderr)) {
-    return new Error(`Git is signed out of GitHub. Run this in a terminal: gh auth login --hostname ${host || 'github.com'}`)
+    return new Error(host ? `Git is signed out of GitHub. Run this in a terminal: gh auth login --hostname ${host}` : 'Git is signed out of GitHub. Run `git pull` in your own copy of the repository and sign in there.')
   }
   return null
 }

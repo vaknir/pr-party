@@ -65,7 +65,14 @@ Starting by itself, tests to run before a push, runs per day, the model and the 
 
 There is no server. Each pull request gets one status comment that updates itself, and GitHub's reviewer request marks the reviewer's turn. Once a minute PR Relay asks GitHub which open pull requests involve you, and reads only the ones with a hand-off.
 
-GitHub access sits behind one interface (`GitHub` in `src/github.ts`). `gh` is the only way in today; an approved MCP server can be added there.
+### Through an MCP server instead of `gh`
+
+Some companies only let tools reach GitHub through their own MCP server. In the panel, press **Change** next to "Reads GitHub through gh" and choose a server from your Claude Code settings. PR Relay reads its list of tools, matches them to the eight things it needs, and shows the matches so you can correct them. If something necessary is missing it says what, and never falls back to `gh`.
+
+- PR Relay calls the server directly, without Claude, so checking costs no tokens. Ask whether your company allows programs other than Claude Code to use it.
+- It can use a server that starts with a command, or one at a web address with a key in your Claude Code settings. It cannot sign in through a browser yet, and does not touch Claude Code's own sign-in.
+- Git still fetches and pushes with your own Git login.
+- MCP servers usually cannot say who last edited a comment. PR Relay then waits for you to press Start each time, unless you turn on "Start even if the last editor is unknown" in its settings.
 
 ## Safety
 
@@ -78,7 +85,7 @@ GitHub access sits behind one interface (`GitHub` in `src/github.ts`). `gh` is t
 
 ## What has been tried
 
-Tried in Orca 1.4.327 on Linux with Claude Code 2.1.358: full rounds between two pretend people, a disagreement, extra instructions during a run, and opening a session from the panel. Reading pull requests from github.com through `gh` was tried too. The model's answers were scripted (`dev/scripted-model.mjs`); everything around them was real.
+Tried in Orca 1.4.327 on Linux with Claude Code 2.1.358: full rounds between two pretend people, a disagreement, extra instructions during a run, and opening a session from the panel. Reading pull requests from github.com through `gh` was tried too. A full round also ran through GitHub's official MCP server, in front of a pretend GitHub. The model's answers were scripted (`dev/scripted-model.mjs`); everything around them was real.
 
 Not tried yet: a real model, writing to a real pull request, two real GitHub accounts, macOS, and GitHub Enterprise Server.
 

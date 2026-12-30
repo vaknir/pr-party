@@ -109,8 +109,10 @@ function listPage(d) {
   return h('main', { class: 'page', 'data-id': `list-${ui.view}` }, groups.map(([id, title]) => {
     const rows = items.filter((i) => groupOf(i) === id)
     return rows.length > 0 && h('section', { class: `group ${id}`, 'data-id': id }, h('h2', {}, title), rows.map(card))
-  }), endTrial(d))
+  }), endTrial(d), accessLine(d))
 }
+const through = (server) => (server ? `the MCP server “${server}”` : 'gh')
+const accessLine = (d) => ui.view === 'real' && h('p', { class: 'access-line soft', 'data-id': 'access' }, `Reads GitHub through ${through(d.server)}. `, h('button', { type: 'button', onclick: openAccess }, 'Change'))
 const endTrial = (d) => d.demo && h('div', { class: 'alone', 'data-id': 'end' }, button('End the trial', () => act('demo', { on: false }).then(() => view('real')), 'small'))
 function emptyPage(d) {
   const track0 = h('div', { class: 'track at-right working', 'aria-hidden': 'true' }, h('span', { class: 'who' }, 'A'), h('span', { class: 'lane' }, h('span', { class: 'baton' })), h('span', { class: 'who' }, 'B'))
@@ -121,7 +123,7 @@ function emptyPage(d) {
     endTrial(d),
     !d.demo && h('div', { class: 'alone', 'data-id': 'try' }, h('b', {}, 'Try it alone first'),
       h('p', {}, 'A made-up project with a real bug, and a pretend teammate called Dana. Both sides run your own Claude Code, about three short runs. Nothing goes to GitHub.'),
-      button(ui.busy === 'demo' ? 'Setting up…' : 'Start the trial', () => act('demo', { on: true }).then((ok) => ok && view('you')), 'small', { disabled: ui.busy === 'demo' })))
+      button(ui.busy === 'demo' ? 'Setting up…' : 'Start the trial', () => act('demo', { on: true }).then((ok) => ok && view('you')), 'small', { disabled: ui.busy === 'demo' })), accessLine(d))
 }
 
 function livePart(i) {
@@ -242,14 +244,58 @@ const newsPage = (d) => h('main', { class: 'page', 'data-id': 'news' }, d.notice
   ? [d.notices.map((n) => h('button', { class: `note ${n.tone}`, type: 'button', onclick: () => go('one', n.key) }, h('i'), h('b', {}, cap(n.title)), h('span', { class: 'soft' }, ago(n.at)), h('p', {}, cap(n.body)))), h('div', { class: 'field' }, button('Clear all', () => act('clear-notices'), 'small'))]
   : h('div', { class: 'empty' }, h('h2', {}, 'No news yet'), h('p', {}, 'You will see here when an agent starts, finishes, or needs you.')))
 
+// --- the way to GitHub: `gh`, or an MCP server whose tools are matched to what PR Relay does
+async function openAccess() {
+  ui.access = null
+  go('access')
+  const a = await act('access', {}, true)
+  if (!a) return
+  ui.access = a
+  await look(a.server)
+}
+async function look(server, picks) {
+  Object.assign(ui.access, { pick: server, looking: Boolean(server), found: picks ? ui.access.found : null, problem: null })
+  draw()
+  if (!server) return
+  const ask = {}
+  ui.access.ask = ask
+  let found = null
+  let problem = null
+  try { found = await orca.plugin.request('access-tools', picks ? { server, picks } : { server }, { timeoutMs: 60000 }) } catch (e) { problem = e.message }
+  if (ui.access?.ask !== ask) return // another one was chosen meanwhile
+  Object.assign(ui.access, { looking: false, found, problem })
+  draw()
+}
+function accessPage() {
+  const a = ui.access
+  if (!a) return h('main', { class: 'page', 'data-id': 'access' }, h('p', { class: 'soft' }, 'Reading your settings…'))
+  const f = a.found
+  const gaps = f ? f.rows.filter((r) => r.required && r.problem) : []
+  const choice = (name, title, sub) => h('button', { type: 'button', 'aria-pressed': String(a.pick === name), onclick: () => look(name) }, h('b', {}, title, a.server === name && h('span', { class: 'tag fixed' }, ' In use')), h('span', { class: 'soft' }, sub))
+  const use = async () => { if (await act('access-use', { server: a.pick, picks: f?.picks ?? {} })) { toast({ tone: 'done', title: a.pick ? `Connected through ${a.pick}` : 'Connected through gh' }); go('list') } }
+  return h('main', { class: 'page', 'data-id': 'access' },
+    h('div', { class: 'pick' }, choice('', 'gh', 'The GitHub program, with your own login'), a.servers.map((x) => choice(x.name, x.name, x.from === 'company' ? 'MCP server from your company’s Claude Code settings' : 'MCP server from your Claude Code settings'))),
+    a.servers.length === 0 && h('p', { class: 'hint-line soft' }, 'No MCP servers in your Claude Code settings.'),
+    a.looking && !f && h('p', { class: 'say' }, `Asking ${a.pick} for its tools…`),
+    a.problem && h('div', { class: 'trouble flush' }, h('b', {}, 'This server cannot be used yet'), a.problem),
+    f && h('section', { class: 'part' }, h('h3', {}, 'What PR Relay needs', h('span', { class: 'soft' }, gaps.length ? `${gaps.length} missing` : 'all there')),
+      h('ul', { class: 'needs' }, f.rows.map((r) => h('li', { 'data-id': r.action, class: r.problem ? (r.required ? 'gap' : 'part-gap') : '' },
+        icon(r.problem ? 'ring' : 'check', 16), h('b', {}, r.title),
+        h('select', { 'aria-label': `Tool to use for: ${r.title}`, onchange: (e) => look(a.pick, { ...f.picks, [r.action]: e.target.value }) },
+          !r.tool && h('option', { value: '', selected: true }, 'Choose a tool'), f.tools.map((t) => h('option', { value: t, selected: t === r.tool }, t))),
+        r.problem && h('p', {}, r.problem), r.note && h('p', {}, r.note))))),
+    f && h('p', { class: 'hint-line soft' }, 'Choose a server only if you may use it from programs other than Claude Code. With a server, gh is not used at all. Git still fetches and pushes with your own login.'),
+    a.pick !== a.server || f ? h('div', { class: 'field' }, button(ui.busy === 'access-use' ? 'Checking…' : `Use ${a.pick || 'gh'}`, use, 'go', { disabled: Boolean(a.pick && (!f || a.looking || gaps.length)) || ui.busy === 'access-use' })) : null)
+}
+
 function draw() {
   const d = ui.data
   const app = document.getElementById('app')
-  try { sessionStorage.setItem('ui', JSON.stringify({ view: ui.view, page: ui.page, key: ui.key, draft: ui.draft, seen: ui.seen })) } catch { /* private storage off */ }
+  try { sessionStorage.setItem('ui', JSON.stringify({ view: ui.view, page: ui.page === 'access' ? 'list' : ui.page, key: ui.key, draft: ui.draft, seen: ui.seen })) } catch { /* private storage off */ }
   if (!d) return
   const top = ui.page === 'list'
   const fresh = d.notices.some((n) => n.at > ui.seen)
-  const title = { send: 'Send a pull request', news: 'What happened' }[ui.page]
+  const title = { send: 'Send a pull request', news: 'What happened', access: 'GitHub access' }[ui.page]
   const next = h('div', { id: 'app' },
     h('header', { class: 'bar' },
       !top && h('button', { class: 'icon back', type: 'button', 'aria-label': 'Back', onclick: () => go('list') }, icon('back', 18)),
@@ -259,8 +305,8 @@ function draw() {
       top && h('button', { class: 'icon', type: 'button', 'aria-label': fresh ? 'What happened, new' : 'What happened', title: 'What happened', onclick: () => { ui.seen = Date.now(); go('news') } }, icon('bell'), fresh && h('span', { class: 'dot' })),
       top && ui.view !== 'dana' && h('button', { class: 'icon', type: 'button', 'aria-label': 'Send a pull request', title: 'Send a pull request', onclick: () => go('send') }, icon('send'))),
     d.demo && h('div', { class: 'demo' }, h('span', {}, 'Trial'), h('div', { class: 'seg' }, [['you', 'You'], ['dana', 'Dana'], ['real', 'GitHub']].map(([v, label]) => h('button', { type: 'button', 'aria-pressed': String(ui.view === v), onclick: () => view(v) }, label)))),
-    d.trouble && h('div', { class: 'trouble', role: 'alert' }, h('b', {}, 'GitHub could not be read'), d.trouble),
-    { list: listPage, one: onePage, send: sendPage, news: newsPage }[ui.page](d))
+    d.trouble && ui.page !== 'access' && h('div', { class: 'trouble', role: 'alert' }, h('b', {}, 'GitHub could not be read'), d.trouble, ui.view === 'real' && h('button', { class: 'btn small', type: 'button', onclick: openAccess }, 'GitHub access')),
+    { list: listPage, one: onePage, send: sendPage, news: newsPage, access: accessPage }[ui.page](d))
   morph(app, next)
   const focus = document.getElementById('focus')
   if (focus && focus.value === '' && ui.draft.focus) focus.value = ui.draft.focus

@@ -7,7 +7,9 @@ import { claudeAgent } from './claude.ts'
 import { GitCheckouts, matchClone } from './checkout.ts'
 import { DEMO, LocalGitHub } from './demo.ts'
 import { loginShellEnv, type Env } from './exec.ts'
-import { GhCli, type Pull } from './github.ts'
+import { GhCli, type GitHub, type Pull } from './github.ts'
+import { listServers, McpClient, SignInNeeded, type Tool } from './mcp.ts'
+import { matchTools, McpGitHub, missing, type Picks } from './mcp-github.ts'
 import { LOGIN, sameLogin } from './state.ts'
 import { Relay, type Notice, type Settings, type Snapshot } from './relay.ts'
 
@@ -16,6 +18,7 @@ const DEMO_POLL_MS = 1500
 type View = 'real' | 'you' | 'dana'
 let relays: Relay[] = []
 let timers: NodeJS.Timeout[] = []
+let servers: McpClient[] = []
 
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const root = join(homedir(), '.pr-relay')
@@ -29,7 +32,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return {
       team: String(s.team ?? '').split(/[\s,]+/).map((t) => t.replace(/^@/, '')).filter(Boolean),
       autoStart: s.autoStart !== false, notifyStart: s.notifyStart !== false, dailyRuns: Number(s.dailyRuns) || 20,
-      testCommand: String(s.testCommand ?? ''), model: String(s.model ?? '')
+      testCommand: String(s.testCommand ?? ''), model: String(s.model ?? ''), allowUnknownEditor: s.allowUnknownEditor === true
     }
   }
   const trust = async (login: string) => {
@@ -64,9 +67,45 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     void orca.host.call('notifications.show', { title: n.title.slice(0, 120), body: n.body.slice(0, 300) }).catch((e) => orca.log(`notification: ${e.message}`))
   }
 
+  // The way to GitHub: `gh`, or one MCP server from the person's Claude Code settings, never both.
+  const gh = new GhCli(env, async () => String((await raw()).githubHost || 'github.com'))
+  const chosen = async () => String((await raw()).mcpServer ?? '').trim()
+  const connect = async (name: string): Promise<{ client: McpClient; tools: Tool[] }> => {
+    const server = (await listServers(await env())).find((x) => x.name === name)
+    if (!server) throw new Error(`"${name}" is not in your Claude Code settings.`)
+    const client = new McpClient(server, await env())
+    try { return { client, tools: await client.tools() } } catch (e) {
+      client.close()
+      if (e instanceof SignInNeeded) throw new Error(`${e.message} PR Relay can only use a key that is in your Claude Code settings, and does not touch Claude Code's own sign-in.`)
+      throw e
+    }
+  }
+  const viaServer = async (name: string, picks: Picks): Promise<{ client: McpClient; github: McpGitHub }> => {
+    const { client, tools } = await connect(name)
+    const gaps = missing(matchTools(tools, picks))
+    if (gaps.length) { client.close(); throw new Error(`"${name}" cannot do this for PR Relay: ${gaps.map((g) => g.title.toLowerCase()).join(', ')}.`) }
+    servers.push(client)
+    return { client, github: new McpGitHub(name, client, tools, picks) }
+  }
+  let access: { name: string; client: McpClient; github: McpGitHub } | null = null
+  let opening: Promise<GitHub> | null = null
+  const github = async (): Promise<GitHub> => {
+    const name = await chosen()
+    if (access?.name === name) return access.github
+    if (!name) return gh
+    return (opening ??= (async () => {
+      const picks = ((await orca.storage.get('mcp.picks')) as Record<string, Picks> | null)?.[name] ?? {}
+      access?.client.close()
+      access = { name, ...(await viaServer(name, picks)) }
+      return access.github
+    })().finally(() => { opening = null }))
+  }
+  const either = new Proxy({} as GitHub, {
+    get: (_t, key: keyof GitHub) => async (...args: unknown[]) => ((await github())[key] as (...a: unknown[]) => unknown)(...args)
+  })
   const real = new Relay({
-    github: new GhCli(env, async () => String((await raw()).githubHost || 'github.com')),
-    checkouts: new GitCheckouts(root, env, findClone), agent: claudeAgent, store: store(''), settings, trust, env, notify: notify('real'), changed
+    github: either,
+    checkouts: new GitCheckouts(root, env, findClone, async () => !(await chosen())), agent: claudeAgent, store: store(''), settings, trust, env, notify: notify('real'), changed
   })
   await real.load()
   relays = [real]
@@ -131,7 +170,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       return JSON.parse(JSON.stringify((await fn(i, relayFor(i.view))) ?? null))
     })
   const s = (v: unknown) => String(v ?? '')
-  handle('state', (_i, r) => ({ ...r.snapshot(), demo: demo !== null }))
+  handle('state', async (_i, r) => ({ ...r.snapshot(), demo: demo !== null, server: await chosen() }))
   handle('check', (_i, r) => r.tick())
   handle('send', async (i, r) => {
     await r.send({ repo: s(i.repo), number: Number(i.number) }, s(i.reviewer), s(i.focus))
@@ -145,6 +184,29 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   })
   handle('clear-notices', (_i, r) => r.clearNotices())
   handle('people', (i, r) => r.people(s(i.repo)))
+  handle('access', async () => ({ server: await chosen(), servers: (await listServers(await env())).map(({ name, from }) => ({ name, from })) }))
+  const picked = (v: unknown): Picks => Object.fromEntries(Object.entries((v ?? {}) as object).filter((e) => typeof e[1] === 'string')) as Picks
+  handle('access-tools', async (i) => {
+    const saved = ((await orca.storage.get('mcp.picks')) as Record<string, Picks> | null)?.[s(i.server)]
+    const { client, tools } = await connect(s(i.server))
+    client.close()
+    const picks = i.picks ? picked(i.picks) : saved ?? {}
+    return { tools: tools.map((t) => t.name).sort(), rows: matchTools(tools, picks), picks }
+  })
+  handle('access-use', async (i) => {
+    const name = s(i.server)
+    if (name) {
+      // Two read-only questions first, so a server that cannot work is never chosen.
+      const picks = picked(i.picks)
+      const next = { name, ...(await viaServer(name, picks)) }
+      try { await next.github.me(); await next.github.involvingMe() } catch (e) { next.client.close(); throw e }
+      await orca.storage.set('mcp.picks', { ...((await orca.storage.get('mcp.picks')) as object | null), [name]: picks } as never)
+      access?.client.close()
+      access = next
+    } else { access?.client.close(); access = null }
+    await orca.host.call('settings.set', { key: 'mcpServer', value: name })
+    await real.tick()
+  })
   handle('accept', (i, r) => r.accept(s(i.key)))
   handle('decline', (i, r) => r.decline(s(i.key)))
   handle('demo', async (i) => {
@@ -182,6 +244,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 export async function deactivate(): Promise<void> {
   for (const t of timers) clearInterval(t)
   timers = []
+  for (const c of servers) c.close()
+  servers = []
   await Promise.all(relays.map((r) => r.close()))
 }
 

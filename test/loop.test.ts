@@ -67,7 +67,7 @@ test('a full round between two people ends with a pull request that is ready', a
   const p = w.hub.find(w.ref)
   assert.equal(p.reviews.length, 2)
   assert.deepEqual(p.reviews[0]!.comments.map((c) => [c.path, c.line]), [['src/pay.js', 9]])
-  assert.match(await w.hub.as('nir').diff(w.ref), /idempotencyKey: order\.id/)
+  assert.match((await w.hub.as('nir').diff(w.ref))!, /idempotencyKey: order\.id/)
   assert.deepEqual(w.requests.map((x) => `${x.who} ${x.r.job}`), ['dana review', 'nir fix', 'dana review'])
   assert.match(w.requests[0]!.r.prompt, /never charge twice/)
   assert.ok(w.notices.some((n) => n.startsWith('nir:') && /Ready to merge/.test(n)))
@@ -256,4 +256,20 @@ test('a stranger cannot ask in somebody else\u2019s name, or without a review re
     await w.settle(2)
     assert.equal(w.dana.snapshot().items.length, 0)
   }
+})
+
+test('a review GitHub does not take is not shown as still running, and can be tried again', async () => {
+  const w = await world({ dana: () => review([]) })
+  const as = w.hub.as
+  let down = true
+  w.hub.as = (login) => { const gh = as.call(w.hub, login); return { ...gh, review: async (...a) => { if (down) throw new Error('HTTP 502'); return gh.review(...a) } } }
+  const { nir, dana } = await w.rebuild()
+  await nir.send(w.ref, 'dana', '')
+  await dana.tick()
+  await dana.idle()
+  assert.deepEqual([w.state().working, w.state().turn, dana.snapshot().items[0]!.hold!.kind], [false, 'reviewer', 'error'])
+  down = false
+  dana.start(w.key)
+  await dana.idle()
+  assert.equal(w.state().turn, 'done')
 })

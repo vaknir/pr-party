@@ -49,6 +49,7 @@ export class LocalGitHub {
     await write(input.change)
     await this.git(seed, 'commit', '-qm', input.title)
     await this.git(this.dir, 'clone', '-q', '--bare', seed, this.origin)
+    await this.git(this.origin, 'symbolic-ref', 'HEAD', 'refs/heads/main')
     this.data = { seq: 1, pulls: [{ number: 1, title: input.title, body: input.body, author: input.author, branch: input.branch, requested: [], updated: 1, comments: [], reviews: [] }] }
     await this.syncRefs()
     await this.save()

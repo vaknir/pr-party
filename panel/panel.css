@@ -197,3 +197,18 @@ textarea:focus, .text:focus { box-shadow: inset 0 0 0 1.5px var(--baton); }
   *, *::before { animation: none !important; transition: none !important; }
   .live.now li:last-child .txt { color: var(--fg); background: none; }
 }
+
+/* the way to GitHub */
+.access-line { margin-top: 26px; font-size: 12px; }
+.access-line button { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
+.trouble .btn { display: flex; margin-top: 9px; }
+.trouble.flush { margin: 16px 0 0; }
+.hint-line { margin-top: 14px; font-size: 12px; text-wrap: pretty; }
+.needs li { display: grid; grid-template-columns: 16px 1fr; gap: 4px 9px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.needs li > * { grid-column: 2; }
+.needs li > svg { grid-column: 1; margin-top: 2px; color: var(--good); }
+.needs b { font-weight: 600; }
+.needs p { color: var(--soft); font-size: 12px; text-wrap: pretty; }
+.needs .gap svg, .needs .gap p:first-of-type { color: var(--baton-ink); }
+.needs .part-gap svg { color: var(--soft); }
+.needs select { width: 100%; min-width: 0; height: 28px; padding: 0 8px; border: 0; border-radius: 8px; background: var(--lift); color: var(--fg); font: 11.5px var(--mono); box-shadow: inset 0 0 0 1px var(--line); }
