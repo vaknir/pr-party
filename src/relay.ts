@@ -68,6 +68,8 @@ export type Snapshot = {
   /** Why a pull request may not be listed. */
   gaps: string[]
   checkedAt: number | null
+  /** While looking: how many of the pull requests to read have been read. Null before that is known. */
+  progress: { done: number; total: number } | null
   runsToday: number
   settings: Settings
 }
@@ -106,6 +108,7 @@ export class Relay {
   private settings: Settings = { team: [], autoStart: true, notifyStart: true, dailyRuns: 20, testCommand: '', model: '' }
   private trouble: string | null = null
   private gaps: string[] = []
+  private progress: Snapshot['progress'] = null
   private checkedAt: number | null = null
   private day = { date: '', runs: 0 }
   private ticks = 0
@@ -140,7 +143,7 @@ export class Relay {
   snapshot(): Snapshot {
     return structuredClone({
       me: this.login, items: [...this.items.values()].filter((i) => i.state || i.invite || this.isMine(i)), notices: this.notices,
-      trouble: this.trouble, gaps: this.gaps, checkedAt: this.checkedAt, runsToday: this.day.date === this.today() ? this.day.runs : 0, settings: this.settings
+      trouble: this.trouble, gaps: this.gaps, checkedAt: this.checkedAt, progress: this.progress, runsToday: this.day.date === this.today() ? this.day.runs : 0, settings: this.settings
     })
   }
 
@@ -159,6 +162,12 @@ export class Relay {
   /** Looks once. Calls made while a look is under way share it. */
   tick(): Promise<void> {
     return (this.ticking ??= this.look().finally(() => { this.ticking = null }))
+  }
+  /** The person asked: everything is read again, after any look already under way. */
+  async sync(): Promise<void> {
+    await this.ticking
+    this.ticks = 0
+    await this.tick()
   }
   /** Resolves when every agent run that has started is over. */
   async idle(): Promise<void> { while (this.jobs.size) await Promise.all(this.jobs) }
@@ -186,7 +195,10 @@ export class Relay {
         if (i.pullState === 'open' && (active || every)) stale.set(i.key, i)
       }
       const failures: string[] = []
-      for (const [key, ref] of stale) {
+      const reading = [...stale].filter(([key]) => !this.running.has(key))
+      for (const [n, [key, ref]] of reading.entries()) {
+        this.progress = { done: n, total: reading.length }
+        this.d.changed()
         if (this.running.has(key)) continue
         try { const i = await this.refresh(ref); if ((ref as { mine?: boolean }).mine) i.mine = true } catch (e) { failures.push(`${key}: ${errorText(e)}`) }
       }
@@ -195,6 +207,7 @@ export class Relay {
     } catch (e) {
       this.trouble = errorText(e)
     }
+    this.progress = null
     this.touch()
     for (const i of this.items.values()) this.consider(i)
   }

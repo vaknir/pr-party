@@ -172,7 +172,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     })
   const s = (v: unknown) => String(v ?? '')
   handle('state', async (_i, r) => ({ ...r.snapshot(), demo: demo !== null, server: await chosen(), host: await ghHost() }))
-  handle('check', (_i, r) => r.tick())
+  handle('check', (_i, r) => r.sync())
   handle('send', async (i, r) => {
     await r.send({ repo: s(i.repo), number: Number(i.number) }, s(i.reviewer), s(i.focus))
   })
@@ -242,7 +242,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   })
 
   orca.commands.register('check-now', async () => {
-    await real.tick()
+    await real.sync()
     return summarize(real.snapshot()).tooltip
   })
   timers.push(setInterval(() => void real.tick(), POLL_MS))

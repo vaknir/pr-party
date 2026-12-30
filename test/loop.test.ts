@@ -306,3 +306,18 @@ test('a link that cannot work says why', async () => {
   await assert.rejects(w.nir.add('https://github.com/a/b/pull/3'), /does not show a\/b#3 to nir/)
   await assert.rejects(w.nir.add('hello'), /Paste the link/)
 })
+
+test('Refresh reads everything again, also what looked finished', async () => {
+  const w = await world({ dana: () => review([]) })
+  await w.nir.send(w.ref, 'dana', '')
+  await w.settle(2)
+  await w.nir.tick()
+  const body = w.hub.find(w.ref).comments[0]!.body
+  const s = { ...parseComment(body)!, summary: 'changed elsewhere', updatedAt: '2099-01-01T00:00:00Z' }
+  // Same time stamp on the pull request, as when GitHub's search is behind.
+  w.hub.find(w.ref).comments[0]!.body = renderComment(s)
+  assert.equal(w.nir.snapshot().progress, null)
+  await w.nir.sync()
+  assert.equal(w.nir.snapshot().progress, null)
+  assert.equal(w.nir.snapshot().items[0]!.state!.summary, 'changed elsewhere')
+})

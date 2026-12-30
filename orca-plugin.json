@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "pr-relay",
   "name": "PR Relay",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Hand a pull request to a teammate's agent and always see whose turn it is.",
   "license": "MIT",
   "engines": { "orca": ">=1.4.291" },

@@ -219,7 +219,7 @@ function nothingToSend(d) {
     h('b', {}, busy ? 'Your open pull requests are all with a teammate already' : 'No open pull requests found'),
     h('p', {}, 'Looked for pull requests by ', h('strong', {}, me()), d.server ? ' through ' : ' on ', h('strong', {}, d.server || d.host), '. One you just opened can take a minute to show up.'),
     d.gaps.map((g) => h('p', {}, g)),
-    ui.view === 'real' && h('div', { class: 'row' }, button(ui.busy === 'check' ? 'Looking…' : 'Look again', () => act('check'), 'small', { disabled: ui.busy === 'check' }), button(d.server ? 'Change server' : 'Change GitHub', openAccess, 'small')))
+    ui.view === 'real' && h('div', { class: 'row' }, button(d.server ? 'Change server' : 'Change GitHub', openAccess, 'small')))
 }
 function linkBox(some) {
   const submit = async (e) => {
@@ -316,6 +316,25 @@ function accessPage() {
     a.pick !== a.server || f || (!a.pick && a.wanted !== a.host) ? h('div', { class: 'field' }, button(ui.busy === 'access-use' ? 'Checking…' : `Use ${a.pick || a.wanted || 'gh'}`, use, 'go', { disabled: Boolean(a.pick && (!f || a.looking || gaps.length)) || ui.busy === 'access-use' })) : null)
 }
 
+const syncedText = (d) => ui.syncing === 'on' ? (d.progress ? `Reading ${d.progress.done + 1} of ${d.progress.total}` : 'Asking GitHub…') : d.trouble ? 'Could not sync' : !d.checkedAt ? 'Not synced yet' : ago(d.checkedAt) === 'now' ? 'Synced just now' : `Synced ${ago(d.checkedAt)} ago`
+async function sync() {
+  if (ui.syncing === 'on') return
+  ui.syncing = 'on'
+  ui.people = {}
+  draw()
+  // Long enough to be seen, even when GitHub answers at once.
+  await Promise.all([act('check'), new Promise((r) => setTimeout(r, 600))])
+  ui.syncing = ui.data?.trouble ? null : 'ok'
+  draw()
+  setTimeout(() => { if (ui.syncing === 'ok') { ui.syncing = null; draw() } }, 1600)
+}
+// A circle that turns until the number of pull requests is known, then fills as they are read.
+function ring(p) {
+  const circle = (cls, extra) => h('path', { d: 'M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16', class: cls, pathLength: 100, ...extra })
+  const part = p ? Math.max(6, Math.round((100 * p.done) / p.total)) : 28
+  return h('svg', { viewBox: '0 0 24 24', width: 14, height: 14, fill: 'none', stroke: 'currentColor', 'stroke-width': 3, class: `ring${p ? '' : ' turning'}`, 'aria-hidden': 'true' }, circle('rail'), circle('arc', { 'stroke-linecap': 'round', 'stroke-dasharray': `${part} 100` }))
+}
+
 function draw() {
   const d = ui.data
   const app = document.getElementById('app')
@@ -327,9 +346,10 @@ function draw() {
   const next = h('div', { id: 'app' },
     h('header', { class: 'bar' },
       !top && h('button', { class: 'icon back', type: 'button', 'aria-label': 'Back', onclick: () => go('list') }, icon('back', 18)),
-      ui.page === 'one' ? h('span', { class: 'where mono soft' }, ui.key) : h('h1', {}, title ?? 'PR Relay'),
+      h('div', { class: 'where' }, ui.page === 'one' ? h('span', { class: 'mono' }, ui.key) : h('h1', {}, title ?? 'PR Relay'), h('span', { class: 'synced' }, syncedText(d))),
+      h('button', { class: `refresh ${ui.syncing || ''}`, type: 'button', title: 'Read everything from GitHub again', 'aria-busy': String(ui.syncing === 'on'), disabled: ui.syncing === 'on', onclick: sync },
+        ui.syncing === 'on' ? ring(d.progress) : icon(ui.syncing === 'ok' ? 'check' : 'refresh', 14), h('span', {}, { on: 'Syncing', ok: 'Synced' }[ui.syncing] ?? 'Refresh')),
       ui.page === 'one' && ui.view === 'real' && h('button', { class: 'icon', type: 'button', 'aria-label': 'Open on GitHub', title: 'Open on GitHub', onclick: () => { const i = d.items.find((x) => x.key === ui.key); if (i) orca.shell?.openExternal(i.url) } }, icon('out')),
-      top && h('button', { class: 'icon', type: 'button', 'aria-label': 'Check now', title: 'Check now', onclick: () => act('check') }, icon('refresh')),
       top && h('button', { class: 'icon', type: 'button', 'aria-label': fresh ? 'What happened, new' : 'What happened', title: 'What happened', onclick: () => { ui.seen = Date.now(); go('news') } }, icon('bell'), fresh && h('span', { class: 'dot' })),
       top && ui.view !== 'dana' && h('button', { class: 'icon', type: 'button', 'aria-label': 'Send a pull request', title: 'Send a pull request', onclick: () => go('send') }, icon('send'))),
     d.demo && h('div', { class: 'demo' }, h('span', {}, 'Trial'), h('div', { class: 'seg' }, [['you', 'You'], ['dana', 'Dana'], ['real', 'GitHub']].map(([v, label]) => h('button', { type: 'button', 'aria-pressed': String(ui.view === v), onclick: () => view(v) }, label)))),

@@ -46,7 +46,7 @@ gh pr create --head retry-payments --fill
 
 Invite the other person under Settings → Collaborators on GitHub. When they have accepted:
 
-1. **Author:** open **Send a pull request**, choose "Retry failed card payments", type your teammate's GitHub username, write what deserves extra attention, press **Send to …**. A pull request you just opened can take a minute to appear; the round arrow on the first page checks now.
+1. **Author:** open **Send a pull request**, choose "Retry failed card payments", type your teammate's GitHub username, write what deserves extra attention, press **Send to …**. A pull request you just opened can take a minute to appear; **Refresh**, at the top of every page, looks right away.
 2. **Reviewer:** within a minute or two the panel asks "Accept from …?". Press **Accept**, once per person. From then on your agent starts by itself whenever Orca is running.
 3. **Author:** when the review is in, your agent fixes, commits and pushes by itself, and the turn goes back.
 4. Both of you see "Ready for … to merge", or "Your call" if the agents need a person.
