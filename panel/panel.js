@@ -121,7 +121,7 @@ function listPage(d) {
   return h('main', { class: 'page', 'data-id': `list-${ui.view}` }, groups.map(([id, title]) => {
     const rows = items.filter((i) => groupOf(i) === id)
     return rows.length > 0 && h('section', { class: `group ${id}`, 'data-id': id }, h('h2', {}, title), rows.map(card))
-  }), collisionsPart(d.collisions, 'group'), endTrial(d), accessLine(d))
+  }), collisionsPart(d.collisions, 'group'), endTrial(d), collisionsOff(d), accessLine(d))
 }
 const through = (d) => (d.server ? `Reads GitHub through the MCP server “${d.server}”` : `Reads ${d.host} through gh`) + (d.me ? ` as ${d.me}. ` : '. ')
 const accessLine = (d) => ui.view === 'real' && h('p', { class: 'access-line soft', 'data-id': 'access' }, through(d), h('button', { type: 'button', onclick: openAccess }, 'Change'))
@@ -136,7 +136,7 @@ function emptyPage(d) {
     endTrial(d),
     !d.demo && h('div', { class: 'alone', 'data-id': 'try' }, h('b', {}, 'Try it alone first'),
       h('p', {}, 'A made-up project with a real bug, and two pretend teammates, Dana and Omer. All sides run your own Claude Code, about three short runs, or five with both reviewers. Nothing goes to GitHub.'),
-      button(ui.busy === 'demo' ? 'Setting up…' : 'Start the trial', () => act('demo', { on: true }).then((ok) => ok && view('you')), 'small', { disabled: ui.busy === 'demo' })), accessLine(d))
+      button(ui.busy === 'demo' ? 'Setting up…' : 'Start the trial', () => act('demo', { on: true }).then((ok) => ok && view('you')), 'small', { disabled: ui.busy === 'demo' })), collisionsOff(d), accessLine(d))
 }
 
 function livePart(i) {
@@ -258,7 +258,13 @@ function reviewersPart(d, i) {
       edit?.remove === r.login && form()))))
 }
 // Measured with a trial merge: what conflicts, and what merges but changes the same function.
+const MODES = [['notify', 'Notify me'], ['list', 'Only list'], ['off', 'Off']]
+const setMode = (mode) => act('collisions', { mode }).then((ok) => { if (ok && mode === 'off') { ui.tune = false; toast({ tone: 'info', title: 'Conflict warnings are off', body: 'Turn them on again at the end of the list.' }) } draw() })
+const collisionsOff = (d) => d.settings.collisions === 'off' && h('p', { class: 'access-line soft', 'data-id': 'collisions-off' }, 'Conflict warnings are off. ', h('button', { type: 'button', onclick: () => setMode('notify') }, 'Turn on'))
 function collisionsPart(list, cls) {
+  const mode = ui.data.settings.collisions ?? 'notify'
+  const tune = h('button', { class: 'link', type: 'button', 'aria-expanded': String(Boolean(ui.tune)), onclick: () => { ui.tune = !ui.tune; draw() } }, 'Warnings')
+  const choices = ui.tune && h('div', { class: 'seg wide', role: 'group', 'aria-label': 'Conflict warnings' }, MODES.map(([v, label]) => h('button', { type: 'button', 'aria-pressed': String(v === mode), onclick: () => v !== mode && setMode(v) }, label)))
   const hard = list.filter((c) => c.conflicts.length)
   const soft = list.filter((c) => !c.conflicts.length)
   const many = (l) => (l.length > 3 ? `${l.slice(0, 2).join(', ')} and ${l.length - 2} more` : names2(l))
@@ -268,8 +274,8 @@ function collisionsPart(list, cls) {
     return h('li', { 'data-id': `${c.repo}${c.first.number}-${c.second.number}`, class: c.conflicts.length ? 'hard' : '' }, pr(c.first, '1'), pr(c.second, '2'),
       h('p', {}, c.conflicts.length ? (c.smooth ? `${c.why} The other way round they conflict in ${many(c.conflicts)}.` : `They conflict in ${many(c.conflicts)}. Merge #${c.first.number} first. ${c.why}`) : `Git can merge both, but both change ${fns}. Test them together.`))
   }
-  const section = (title, rows, note) => rows.length > 0 && h('section', { class: `${cls} collide`, 'data-id': title }, h(cls === 'part' ? 'h3' : 'h2', {}, title), note && h('p', { class: 'soft hint-line' }, note), h('ul', {}, rows.map(row)))
-  return [section('Will conflict', hard), soft.length > 0 && h('details', { class: `${cls} collide`, 'data-id': 'soft' }, h('summary', {}, `Same function changed (${soft.length})`), h('ul', {}, soft.map(row)))]
+  const section = (title, rows, note) => rows.length > 0 && h('section', { class: `${cls} collide`, 'data-id': title }, h(cls === 'part' ? 'h3' : 'h2', {}, title, tune), choices, note && h('p', { class: 'soft hint-line' }, note), h('ul', {}, rows.map(row)))
+  return [section('Will conflict', hard), soft.length > 0 && h('details', { class: `${cls} collide`, 'data-id': 'soft' }, h('summary', {}, `Same function changed (${soft.length})`), !hard.length && h('div', { class: 'tune' }, tune, choices), h('ul', {}, soft.map(row)))]
 }
 const names2 = (l) => l.join(l.length === 2 ? ' and ' : ', ')
 function checksPart(i) {
@@ -370,12 +376,35 @@ async function openAccess() {
   const a = await act('access', {}, true)
   if (!a) return
   ui.access = { ...a, wanted: a.host }
-  await look(a.server)
+  if (a.server || !a.servers.length) return look(a.server)
+  // Nothing chosen yet: find the server with the GitHub tools, and leave only the confirming to the person.
+  const page = ui.access
+  page.scanning = true
+  draw()
+  const scans = await act('access-scan', {}, true)
+  if (ui.access !== page) return
+  page.scanning = false
+  page.scans = scans
+  if (scans) page.servers = scans.map(({ name, from }) => ({ name, from }))
+  const best = scans?.[0]
+  if (best && fit(best) && !page.touched) { page.auto = best.name; await look(best.name) }
+  draw()
+}
+const fit = (s) => !s.problem && !s.rows.some((r) => r.required && r.problem)
+function verdict(x) {
+  const s = ui.access.scans?.find((y) => y.name === x.name)
+  if (!s) return x.from === 'company' ? 'MCP server from your company\u2019s Claude Code settings' : 'MCP server from your Claude Code settings'
+  if (s.problem) return s.problem
+  const gone = s.rows.filter((r) => r.required && r.problem).map((r) => r.title.toLowerCase())
+  if (!gone.length) return 'Has the GitHub tools PR Relay needs'
+  return gone.length === s.rows.filter((r) => r.required).length ? 'Has no GitHub tools' : `Cannot: ${gone.join(', ')}`
 }
 async function look(server, picks) {
   Object.assign(ui.access, { pick: server, looking: Boolean(server), found: picks ? ui.access.found : null, problem: null })
   draw()
   if (!server) return
+  const known = !picks && ui.access.scans?.find((s) => s.name === server)
+  if (known) { Object.assign(ui.access, { looking: false, found: known.problem ? null : known, problem: known.problem }); return draw() }
   const ask = {}
   ui.access.ask = ask
   let found = null
@@ -390,10 +419,12 @@ function accessPage() {
   if (!a) return h('main', { class: 'page', 'data-id': 'access' }, h('p', { class: 'soft' }, 'Reading your settings…'))
   const f = a.found
   const gaps = f ? f.rows.filter((r) => r.required && r.problem) : []
-  const choice = (name, title, sub) => h('button', { type: 'button', 'aria-pressed': String(a.pick === name), onclick: () => look(name) }, h('b', {}, title, a.server === name && h('span', { class: 'tag fixed' }, ' In use')), h('span', { class: 'soft' }, sub))
+  const choice = (name, title, sub) => h('button', { type: 'button', 'aria-pressed': String(a.pick === name), onclick: () => { a.touched = true; void look(name) } }, h('b', {}, title, a.server === name && h('span', { class: 'tag fixed' }, ' In use')), h('span', { class: 'soft' }, sub))
   const use = async () => { if (await act('access-use', { server: a.pick, picks: f?.picks ?? {}, host: a.wanted })) { toast({ tone: 'done', title: a.pick ? `Connected through ${a.pick}` : `Connected to ${a.wanted}` }); go('list') } }
   return h('main', { class: 'page', 'data-id': 'access' },
-    h('div', { class: 'pick' }, choice('', 'gh', 'The GitHub program, with your own login'), a.servers.map((x) => choice(x.name, x.name, x.from === 'company' ? 'MCP server from your company’s Claude Code settings' : 'MCP server from your Claude Code settings'))),
+    a.scanning && h('p', { class: 'finding-it' }, ring(null), `Looking for GitHub tools in your ${plural(a.servers.length, 'MCP server')}\u2026`),
+    a.scans && h('p', { class: 'finding-it' }, a.scans.some(fit) ? (a.auto ? `Found it: \u201c${a.auto}\u201d has the GitHub tools.` : 'These are your MCP servers, best match first.') : 'None of your MCP servers has all the GitHub tools PR Relay needs.'),
+    h('div', { class: 'pick' }, ((servers, gh) => (a.scans?.some(fit) ? [...servers, gh] : [gh, ...servers]))(a.servers.map((x) => choice(x.name, x.name, verdict(x))), choice('', 'gh', 'The GitHub program, with your own login'))),
     !a.pick && h('div', { class: 'field', 'data-id': 'host' }, h('label', { for: 'host' }, 'GitHub host'),
       h('div', { class: 'ask handle' }, h('input', { id: 'host', placeholder: 'github.com', autocomplete: 'off', spellcheck: 'false', maxlength: 200, value: a.host, oninput: (e) => { a.wanted = e.target.value.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); draw() } })),
       a.hosts.length > 1 && h('div', { class: 'chips plain' }, a.hosts.map((x) => h('button', { type: 'button', 'data-id': x, 'aria-pressed': String(x === a.wanted), onclick: () => { a.wanted = x; document.getElementById('host').value = x; draw() } }, x))),
@@ -401,14 +432,14 @@ function accessPage() {
     a.servers.length === 0 && h('p', { class: 'hint-line soft' }, 'No MCP servers in your Claude Code settings.'),
     a.looking && !f && h('p', { class: 'say' }, `Asking ${a.pick} for its tools…`),
     a.problem && h('div', { class: 'trouble flush' }, h('b', {}, 'This server cannot be used yet'), a.problem),
+    a.pick !== a.server || f || (!a.pick && a.wanted !== a.host) ? h('div', { class: 'field' }, button(ui.busy === 'access-use' ? 'Checking…' : `Use ${a.pick || a.wanted || 'gh'}`, use, 'go', { disabled: Boolean(a.pick && (!f || a.looking || gaps.length)) || ui.busy === 'access-use' })) : null,
+    f && h('p', { class: 'hint-line soft' }, 'Choose a server only if you may use it from programs other than Claude Code. With a server, gh is not used at all. Git still fetches and pushes with your own login.'),
     f && h('section', { class: 'part' }, h('h3', {}, 'What PR Relay needs', h('span', { class: 'soft' }, gaps.length ? `${gaps.length} missing` : 'all there')),
       h('ul', { class: 'needs' }, f.rows.map((r) => h('li', { 'data-id': r.action, class: r.problem ? (r.required ? 'gap' : 'part-gap') : '' },
         icon(r.problem ? 'ring' : 'check', 16), h('b', {}, r.title),
         h('select', { 'aria-label': `Tool to use for: ${r.title}`, onchange: (e) => look(a.pick, { ...f.picks, [r.action]: e.target.value }) },
           !r.tool && h('option', { value: '', selected: true }, 'Choose a tool'), f.tools.map((t) => h('option', { value: t, selected: t === r.tool }, t))),
-        r.problem && h('p', {}, r.problem), r.note && h('p', {}, r.note))))),
-    f && h('p', { class: 'hint-line soft' }, 'Choose a server only if you may use it from programs other than Claude Code. With a server, gh is not used at all. Git still fetches and pushes with your own login.'),
-    a.pick !== a.server || f || (!a.pick && a.wanted !== a.host) ? h('div', { class: 'field' }, button(ui.busy === 'access-use' ? 'Checking…' : `Use ${a.pick || a.wanted || 'gh'}`, use, 'go', { disabled: Boolean(a.pick && (!f || a.looking || gaps.length)) || ui.busy === 'access-use' })) : null)
+        r.problem && h('p', {}, r.problem), r.note && h('p', {}, r.note))))))
 }
 
 const syncedText = (d) => ui.syncing === 'on' ? (d.progress ? `Reading ${d.progress.done + 1} of ${d.progress.total}` : 'Asking GitHub…') : d.trouble ? 'Could not sync' : !d.checkedAt ? 'Not synced yet' : ago(d.checkedAt) === 'now' ? 'Synced just now' : `Synced ${ago(d.checkedAt)} ago`

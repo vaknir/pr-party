@@ -90,6 +90,8 @@ PR Relay compares your open pull requests with everything else that is open in t
 - **Will conflict:** a trial merge with Git found a real conflict. You get one notification per pair, and which one to merge first: the one that avoids the conflict if there is such an order, else the one that is ready, then the bigger one, then the older one.
 - **Same function changed:** Git can merge both, but both change the same function. This is only listed, without a notification. PR Relay does not claim that they break together; test them together.
 
+Press **Warnings** next to the list to choose between a notification, only the list, or off. It is in the plugin's settings too. Off also stops the comparing. "Ready to merge" always checks for conflicts with the base branch.
+
 Pull requests built on top of each other are left out. The comparison needs a copy of the repository on your computer: a project in Orca, or one PR Relay has already worked in. It never downloads one for this. It needs Git 2.38 or later.
 
 ### On every pull request
@@ -108,7 +110,7 @@ There is no server. Each pull request gets one status comment that updates itsel
 
 ### Through an MCP server instead of `gh`
 
-Some companies only let tools reach GitHub through their own MCP server. In the panel, press **Change** next to "Reads GitHub through gh" and choose a server from your Claude Code settings. PR Relay reads its list of tools, matches them to the things it needs, and shows the matches so you can correct them. If something necessary is missing it says what, and never falls back to `gh`.
+Some companies only let tools reach GitHub through their own MCP server. In the panel, press **Change** next to "Reads GitHub through gh". PR Relay then asks each MCP server in your Claude Code settings for its list of tools, which starts the ones that are commands, and selects the one that has the GitHub tools. You confirm with **Use …**, and it stays chosen. Each server only ever gets its own key. If none fits, each says what it lacks. PR Relay reads the list of tools, matches them to the things it needs, and shows the matches so you can correct them. If something necessary is missing it says what, and never falls back to `gh`.
 
 - PR Relay calls the server directly, without Claude, so checking costs no tokens. Ask whether your company allows programs other than Claude Code to use it.
 - It can use a server that starts with a command, or one at a web address with a key in your Claude Code settings. It cannot sign in through a browser yet, and does not touch Claude Code's own sign-in.

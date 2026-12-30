@@ -66,7 +66,7 @@ export class McpClient {
       const { config, name } = this.server
       if (config.type === 'sse') throw new Error(`"${name}" uses the older SSE connection, which PR Relay does not support.`)
       this.wire = config.url ? new WebWire(config, this.env, name) : new CommandWire(config, this.env, name, () => { this.ready = null })
-      await this.request('initialize', { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'pr-relay', version: '0.3.0' } })
+      await this.request('initialize', { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'pr-relay', version: '0.8.0' } })
       await this.wire.send({ jsonrpc: '2.0', method: 'notifications/initialized' })
     })().catch((e) => { this.close(); throw e }))
   }

@@ -9,7 +9,7 @@ import { DEMO, DEMO_OTHER, LocalGitHub } from './demo.ts'
 import { ghHosts, loginShellEnv, type Env } from './exec.ts'
 import { GhCli, type GitHub, type Pull } from './github.ts'
 import { listServers, McpClient, SignInNeeded, type Tool } from './mcp.ts'
-import { matchTools, McpGitHub, missing, type Picks } from './mcp-github.ts'
+import { matchTools, McpGitHub, missing, rank, type Picks, type Scan } from './mcp-github.ts'
 import { LOGIN, sameLogin } from './state.ts'
 import { Relay, type Notice, type Settings, type Snapshot } from './relay.ts'
 
@@ -35,7 +35,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       team: String(s.team ?? '').split(/[\s,]+/).map((t) => t.replace(/^@/, '')).filter(Boolean),
       autoStart: s.autoStart !== false, notifyStart: s.notifyStart !== false, dailyRuns: Number(s.dailyRuns) || 20,
       testCommand: String(s.testCommand ?? ''), model: String(s.model ?? ''), allowUnknownEditor: s.allowUnknownEditor === true,
-      nudgeHours: Number(s.nudgeHours ?? 2)
+      nudgeHours: Number(s.nudgeHours ?? 2), collisions: s.collisions === 'off' || s.collisions === 'list' ? s.collisions : 'notify'
     }
   }
   const trust = async (login: string) => {
@@ -196,6 +196,28 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     client.close()
     const picks = i.picks ? picked(i.picks) : saved ?? {}
     return { tools: tools.map((t) => t.name).sort(), rows: matchTools(tools, picks), picks }
+  })
+  // Asks every server for its list of tools, each with its own settings only. Runs when the person opens the page, never by itself.
+  handle('access-scan', async () => {
+    const saved = ((await orca.storage.get('mcp.picks')) as Record<string, Picks> | null) ?? {}
+    const all = (await listServers(await env())).slice(0, 20)
+    return rank(await Promise.all(all.map(async ({ name, from }): Promise<Scan> => {
+      const picks = saved[name] ?? {}
+      let timer: NodeJS.Timeout | undefined
+      try {
+        const late = new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error('It did not answer within 20 seconds.')), 20_000) })
+        const { client, tools } = await Promise.race([connect(name), late])
+        client.close()
+        return { name, from, tools: tools.map((t) => t.name).sort(), rows: matchTools(tools, picks), picks, problem: null }
+      } catch (e) {
+        return { name, from, tools: [], rows: [], picks, problem: e instanceof Error ? e.message : String(e) }
+      } finally { clearTimeout(timer) }
+    })))
+  })
+  handle('collisions', async (i) => {
+    if (i.mode !== 'notify' && i.mode !== 'list' && i.mode !== 'off') throw new Error('Unknown choice')
+    await orca.host.call('settings.set', { key: 'collisions', value: i.mode })
+    await Promise.all(relays.map((r) => r.reload()))
   })
   handle('access-use', async (i) => {
     const name = s(i.server)

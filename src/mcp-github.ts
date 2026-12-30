@@ -99,6 +99,13 @@ export function matchTools(tools: Tool[], picks: Picks = {}): Row[] {
     return { ...row, tool: tool.name, problem, note }
   })
 }
+export type Scan = { name: string; from: 'company' | 'you'; tools: string[]; rows: Row[]; picks: Picks; /** Why its tools could not be read. */ problem: string | null }
+export const fits = (s: Scan): boolean => !s.problem && missing(s.rows).length === 0
+/** The server to suggest first: it can do everything necessary, then most of the rest, then the company's own. */
+export function rank(all: Scan[]): Scan[] {
+  const score = (s: Scan) => [Number(!fits(s)), s.problem ? 99 : missing(s.rows).length, s.rows.filter((r) => r.problem).length, Number(s.from !== 'company'), Number(!/github/i.test(s.name))]
+  return [...all].sort((a, b) => { const [x, y] = [score(a), score(b)]; const at = x.findIndex((v, n) => v !== y[n]); return at < 0 ? 0 : x[at]! - y[at]! })
+}
 export const missing = (rows: Row[]): Row[] => rows.filter((r) => r.required && r.problem)
 
 type Values = { ref?: PullRef; query?: string; body?: string; commentId?: number; reviewers?: string[]; page?: number; perPage?: number; sha?: string; job?: number; comments?: LineComment[] }

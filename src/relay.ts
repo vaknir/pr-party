@@ -22,6 +22,8 @@ export type Settings = {
   model: string
   /** Tell the author once when a reviewer has not finished after this many hours. 0: never. */
   nudgeHours?: number
+  /** Warnings that two open pull requests conflict: with a notification, only in the panel, or not looked for. */
+  collisions?: 'notify' | 'list' | 'off'
   /** Start although GitHub does not say who last edited the hand-off. */
   allowUnknownEditor?: boolean
 }
@@ -241,7 +243,17 @@ export class Relay {
     this.progress = null
     this.touch()
     for (const i of this.items.values()) this.consider(i)
-    if ((this.ticks - 1) % 5 === 0 && this.login && !this.closed) this.comparing ??= this.compare().catch(() => {}).finally(() => { this.comparing = null })
+    if ((this.ticks - 1) % 5 === 0) this.startComparing()
+  }
+  /** The person changed a setting in the panel: it counts now, not at the next look. */
+  async reload(): Promise<void> {
+    this.settings = await this.d.settings()
+    this.startComparing()
+    this.touch()
+  }
+  private startComparing(): void {
+    if (this.settings.collisions === 'off') this.collisions = []
+    else if (this.login && !this.closed) this.comparing ??= this.compare().catch(() => {}).finally(() => { this.comparing = null })
   }
 
   /** Every five minutes, or on Refresh: which open pull requests collide with one of mine? */
@@ -249,6 +261,7 @@ export class Relay {
     const mine = [...this.items.values()].filter((i) => this.isMine(i))
     const found: Collision[] = []
     for (const repo of [...new Set(mine.map((i) => i.repo))].slice(0, 10)) {
+      if (this.settings.collisions === 'off') return
       const known = this.collisions.filter((c) => c.repo === repo)
       try {
         const open = await this.d.github.openPulls(repo)
@@ -259,13 +272,14 @@ export class Relay {
         if (here) found.push(...await this.collider.of(repo).find(here.git, open, (p) => own(p.number), here.at, (p) => this.items.get(refKey(p))?.gate?.status === 'ready'))
       } catch { found.push(...known) } // tried again in five minutes
     }
-    if (this.closed) return
+    // It may have been turned off while Git was at work.
+    if (this.closed || this.settings.collisions === 'off') return
     this.collisions = found
     // Only real conflicts are worth an interruption, all new ones in one notice, and each pair once.
     const key = (c: Collision) => `${c.repo} ${Math.min(c.first.number, c.second.number)} ${Math.max(c.first.number, c.second.number)}`
     const fresh = found.filter((c) => c.conflicts.length && !this.warned.has(key(c)))
     for (const c of fresh) this.warned.add(key(c))
-    const c = fresh[0]
+    const c = this.settings.collisions === 'list' ? undefined : fresh[0]
     const item = c && (this.items.get(refKey(c.first)) ?? this.items.get(refKey(c.second)))
     if (item) {
       this.tell('you', item, fresh.length === 1 ? c.smooth ? `Merge #${c.first.number} before #${c.second.number}` : `#${c.first.number} and #${c.second.number} will conflict` : `${fresh.length} pairs of your pull requests will conflict`,

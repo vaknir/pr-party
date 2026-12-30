@@ -10,7 +10,7 @@ import { GitCheckouts } from '../src/checkout.ts'
 import { DEMO, LocalGitHub } from '../src/demo.ts'
 import type { Env } from '../src/exec.ts'
 import { listServers, McpClient, SignInNeeded, type Tool } from '../src/mcp.ts'
-import { matchTools, McpGitHub, missing, toolArgs } from '../src/mcp-github.ts'
+import { fits, rank, matchTools, McpGitHub, missing, toolArgs } from '../src/mcp-github.ts'
 import { Relay } from '../src/relay.ts'
 
 const tool = (name: string, properties: Record<string, object>, required = Object.keys(properties)): Tool => ({ name, inputSchema: { properties, required } })
@@ -173,4 +173,10 @@ test('checks through a server: both of its answers are read, and one without a s
   const logs = (v: unknown) => new McpGitHub('house', { call: async () => say(v) }, [tool('get_job_logs', { owner: str, repo: str, job_id: int, return_content: { type: 'boolean' } }, ['owner', 'repo'])]).checkLog(pull, got.list[0]!)
   assert.equal(await logs({ job_id: 7, logs_content: 'one\nerror: two' }), 'one\nerror: two')
   assert.equal(await logs({ job_id: 7, logs_url: 'https://x/log' }), '')
+})
+
+test('the server with the GitHub tools is suggested first, and others say what they lack', () => {
+  const scan = (name: string, tools: Tool[], problem: string | null = null, from: 'company' | 'you' = 'you') => ({ name, from, tools: [], picks: {}, rows: problem ? [] : matchTools(tools), problem })
+  const all = [scan('broken', [], 'It did not answer.'), scan('notes', [tool('search_notes', { query: str })]), scan('reads-only', HOUSE.filter((t) => !/request_reviewers/.test(t.name))), scan('mine', HOUSE), scan('house', HOUSE, null, 'company')]
+  assert.deepEqual(rank(all).map((s) => [s.name, fits(s)]), [['house', true], ['mine', true], ['reads-only', false], ['notes', false], ['broken', false]])
 })

@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "pr-relay",
   "name": "PR Relay",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Hand a pull request to a teammate's agent and always see whose turn it is.",
   "license": "MIT",
   "engines": { "orca": ">=1.4.291" },
@@ -55,6 +55,15 @@
         "default": 2,
         "minimum": 0,
         "maximum": 720
+      },
+      {
+        "key": "collisions",
+        "title": "Warn when open pull requests conflict",
+        "description": "Compares your open pull requests with the others in the same repository. Off also stops the comparing. \"Ready to merge\" always checks for conflicts with the base branch.",
+        "type": "string",
+        "enum": ["notify", "list", "off"],
+        "enumLabels": ["Notify me", "Only list them", "Off"],
+        "default": "notify"
       },
       {
         "key": "dailyRuns",

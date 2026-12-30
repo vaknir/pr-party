@@ -50,7 +50,7 @@ async function world(scripts: { nir?: Script; dana?: Script; omer?: Script }, ov
     const all = hub.find(ref).comments
     return merge(parseComment(all[0]!.body)!, all.map((c) => parseAnswer(c.body)).filter((a): a is Answer => a !== null))
   }
-  return { root, teams, clock, hub, ref, rebuild, nir, dana, omer, settle, state, notices, requests, key: `${ref.repo}#${ref.number}` }
+  return { over, root, teams, clock, hub, ref, rebuild, nir, dana, omer, settle, state, notices, requests, key: `${ref.repo}#${ref.number}` }
 }
 
 const finding = { severity: 'blocker', title: 'A retry can charge twice', detail: 'No key is sent.', file: 'src/pay.js', line: 9 }
@@ -596,4 +596,13 @@ test('colliding pull requests: a real conflict is told once, the same function q
   const got = w.nir.snapshot().collisions.map((c) => [c.first.number, c.second.number, c.conflicts, c.functions.map((f) => f.name)])
   assert.deepEqual(got, [[1, 2, ['src/pay.js'], ['pay']], [3, 4, [], ['open']], [4, 6, [], ['open']]])
   assert.deepEqual(w.notices.filter((n) => /conflict/.test(n)), ['nir: #1 and #2 will conflict'])
+  w.over.collisions = 'off'
+  await w.nir.reload(); await w.nir.idle()
+  await w.nir.sync(); await w.nir.idle()
+  assert.deepEqual(w.nir.snapshot().collisions, [])
+  w.over.collisions = 'list'
+  await w.hub.add({ title: 'Third retry', author: 'dana', branch: 'seven', change: { 'src/pay.js': pay.replace('ATTEMPTS = 3', 'ATTEMPTS = 7') } })
+  await w.nir.reload(); await w.nir.idle()
+  assert.deepEqual(w.nir.snapshot().collisions.filter((c) => c.conflicts.length).map((c) => [c.first.number, c.second.number]), [[1, 2], [1, 7]])
+  assert.equal(w.notices.filter((n) => /conflict/.test(n)).length, 1)
 })
