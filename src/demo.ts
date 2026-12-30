@@ -91,7 +91,9 @@ export class LocalGitHub {
       me: async () => login,
       involvingMe: async () => this.data.pulls
         .filter((p) => sameLogin(p.author, login) || p.requested.some((r) => sameLogin(r, login)))
-        .map((p) => ({ repo: this.repo, number: p.number, title: p.title, author: p.author, updatedAt: stamp(p.updated), url: `https://github.com/${this.repo}/pull/${p.number}` })),
+        .map((p) => ({ repo: this.repo, number: p.number, title: p.title, author: p.author, updatedAt: stamp(p.updated), url: `https://github.com/${this.repo}/pull/${p.number}`, mine: sameLogin(p.author, login) })),
+      host: async () => 'github.com',
+      gaps: async () => [],
       pull,
       diff: async (ref) => { await this.syncRefs(); return run('git', ['diff', `main...${this.find(ref).branch}`], { cwd: this.origin, env: this.env }).then((r) => r.stdout) },
       relayComments: async (ref) => this.find(ref).comments.map(({ id, body, author }) => ({ id, body, author })),

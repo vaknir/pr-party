@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { userInfo } from 'node:os'
 
@@ -52,4 +54,10 @@ export async function loginShellEnv(base: Env = process.env as Env): Promise<Env
   } catch {
     return base
   }
+}
+
+/** The hosts `gh` is signed in to. Only their names are taken from its file. */
+export async function ghHosts(env: Env): Promise<string[]> {
+  const dir = env.GH_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(env.HOME ?? '', '.config'), 'gh')
+  try { return [...(await readFile(join(dir, 'hosts.yml'), 'utf8')).matchAll(/^["']?([\w.-]+(?::\d+)?)["']?:\s*$/gm)].map((m) => m[1]!) } catch { return [] }
 }

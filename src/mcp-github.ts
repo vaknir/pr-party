@@ -179,17 +179,17 @@ export class McpGitHub implements GitHub {
   }
 
   async involvingMe(): Promise<Listed[]> {
-    const search = async (q: string) => {
-      const rows = list(await this.use('search', { query: `is:open is:pr archived:false ${q}`, perPage: 50 }), (r) => typeof r.number === 'number')
+    const search = async (q: string, mine: boolean) => {
+      const rows = list(await this.use('search', { query: `is:open is:pr archived:false ${q}`, perPage: 100 }), (r) => typeof r.number === 'number')
       if (!rows) throw this.odd('search')
       return rows.map((r): Listed | null => {
         const url = String(any(r, 'html_url', 'htmlUrl', 'url') ?? '')
         const named = any(r.repository, 'full_name', 'fullName', 'nameWithOwner') ?? /\/repos\/([^/]+\/[^/]+)$/.exec(String(r.repository_url ?? ''))?.[1] ?? /([^/]+\/[^/]+)\/(?:pull|pulls|issues)\/\d+$/.exec(url)?.[1]
-        return named ? { repo: String(named), number: r.number, title: String(r.title ?? ''), url, updatedAt: String(any(r, 'updated_at', 'updatedAt') ?? ''), author: loginOf(any(r, 'user', 'author')) } : null
+        return named ? { repo: String(named), number: r.number, title: String(r.title ?? ''), url, updatedAt: String(any(r, 'updated_at', 'updatedAt') ?? ''), author: loginOf(any(r, 'user', 'author')), mine } : null
       })
     }
-    const theirs = await search('review-requested:@me')
-    const mine = await search('author:@me')
+    const theirs = await search('review-requested:@me', false)
+    const mine = [...(await search('assignee:@me', true)), ...(await search('author:@me', true))]
     const seen = new Map<string, Listed>()
     this.asked = new Set(theirs.filter((r) => r !== null).map(refKey))
     for (const r of [...theirs, ...mine]) {
@@ -198,6 +198,9 @@ export class McpGitHub implements GitHub {
     }
     return [...seen.values()]
   }
+
+  async host(): Promise<null> { return null }
+  async gaps(): Promise<string[]> { return [] }
 
   async pull(ref: PullRef): Promise<Pull> {
     const p = find(await this.use('pull', { ref }), (v) => (v.head && v.base ? v : null))

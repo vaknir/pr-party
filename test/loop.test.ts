@@ -273,3 +273,36 @@ test('a review GitHub does not take is not shown as still running, and can be tr
   await dana.idle()
   assert.equal(w.state().turn, 'done')
 })
+
+test('a pull request an agent account opened can be added by its link and goes the whole round', async () => {
+  const w = await world({
+    dana: (_r, n) => (n === 1 ? review([finding]) : review([], [{ id: 'r1-1', resolved: true, note: '' }])), nir: fixes
+  })
+  await w.hub.change(w.ref, (p) => { p.author = 'build-bot' })
+  await w.settle(1)
+  assert.equal(w.nir.snapshot().items.length, 0)
+  await assert.rejects(w.nir.send(w.ref, 'dana', ''), /by its link/)
+  assert.equal(await w.nir.add('https://github.com/demo/coffee-shop/pull/1/files?w=1'), w.key)
+  await assert.rejects(w.nir.send(w.ref, 'build-bot', ''), /opened this pull request/)
+  await w.nir.send(w.ref, 'dana', '')
+  await w.settle()
+  assert.deepEqual([w.state().turn, w.state().author, w.state().round], ['done', 'nir', 2])
+})
+
+test('a teammate cannot make my agent push to a pull request I never sent', async () => {
+  const w = await world({ nir: fixes, dana: () => review([finding]) })
+  await w.hub.change(w.ref, (p) => { p.author = 'build-bot' })
+  const { newState } = await import('../src/state.ts')
+  await w.hub.as('dana').createComment(w.ref, renderComment({ ...newState({ author: 'nir', reviewer: 'dana', focus: [], now: '2026-01-01T00:00:00Z' }), turn: 'author' }))
+  await w.nir.add(w.key)
+  await w.settle(2)
+  assert.equal(w.requests.length, 0)
+  assert.equal(w.nir.snapshot().items[0]!.hold!.kind, 'trust')
+})
+
+test('a link that cannot work says why', async () => {
+  const w = await world({})
+  await assert.rejects(w.nir.add('https://git.corp.example/a/b/pull/3'), /on git\.corp\.example, but PR Relay looks at github\.com/)
+  await assert.rejects(w.nir.add('https://github.com/a/b/pull/3'), /does not show a\/b#3 to nir/)
+  await assert.rejects(w.nir.add('hello'), /Paste the link/)
+})

@@ -54,6 +54,10 @@ export type Item = {
   /** A hand-off to me from somebody I have not accepted yet. Nothing in it is acted on. */
   invite?: { from: string; focus: string[]; sentAt: string } | null
   declined?: string
+  /** Mine to send although another account opened it: found as mine, or added by its link. */
+  mine?: boolean
+  /** Sent from this computer. */
+  sent?: boolean
 }
 export type Notice = { id: string; at: number; key: string; tone: 'start' | 'done' | 'you' | 'trouble' | 'info'; title: string; body: string }
 export type Snapshot = {
@@ -61,6 +65,8 @@ export type Snapshot = {
   items: Item[]
   notices: Notice[]
   trouble: string | null
+  /** Why a pull request may not be listed. */
+  gaps: string[]
   checkedAt: number | null
   runsToday: number
   settings: Settings
@@ -99,6 +105,7 @@ export class Relay {
   private login: string | null = null
   private settings: Settings = { team: [], autoStart: true, notifyStart: true, dailyRuns: 20, testCommand: '', model: '' }
   private trouble: string | null = null
+  private gaps: string[] = []
   private checkedAt: number | null = null
   private day = { date: '', runs: 0 }
   private ticks = 0
@@ -133,13 +140,13 @@ export class Relay {
   snapshot(): Snapshot {
     return structuredClone({
       me: this.login, items: [...this.items.values()].filter((i) => i.state || i.invite || this.isMine(i)), notices: this.notices,
-      trouble: this.trouble, checkedAt: this.checkedAt, runsToday: this.day.date === this.today() ? this.day.runs : 0, settings: this.settings
+      trouble: this.trouble, gaps: this.gaps, checkedAt: this.checkedAt, runsToday: this.day.date === this.today() ? this.day.runs : 0, settings: this.settings
     })
   }
 
   private today(): string { return new Date(this.now()).toISOString().slice(0, 10) }
   private isMe(login: string): boolean { return this.login !== null && sameLogin(login, this.login) }
-  private isMine(i: Item): boolean { return i.pullState === 'open' && this.isMe(i.author) }
+  private isMine(i: Item): boolean { return i.pullState === 'open' && (i.mine === true || this.isMe(i.author)) }
   private trusted(login: string): boolean { return this.isMe(login) || this.settings.team.some((t) => sameLogin(t, login)) }
 
   private tell(tone: Notice['tone'], item: Item, title: string, body = ''): void {
@@ -167,6 +174,7 @@ export class Relay {
       this.settings = await this.d.settings()
       this.login = await this.d.github.me()
       const listed = await this.d.github.involvingMe()
+      this.gaps = await this.d.github.gaps()
       const every = this.ticks++ % 5 === 0
       const stale = new Map<string, PullRef>()
       for (const row of listed) {
@@ -180,7 +188,7 @@ export class Relay {
       const failures: string[] = []
       for (const [key, ref] of stale) {
         if (this.running.has(key)) continue
-        try { await this.refresh(ref) } catch (e) { failures.push(`${key}: ${errorText(e)}`) }
+        try { const i = await this.refresh(ref); if ((ref as { mine?: boolean }).mine) i.mine = true } catch (e) { failures.push(`${key}: ${errorText(e)}`) }
       }
       this.trouble = failures[0] ?? null
       this.checkedAt = this.now()
@@ -209,13 +217,15 @@ export class Relay {
     let invite: Item['invite'] = null
     for (const c of await this.d.github.relayComments(pull)) {
       const state = parseComment(c.body)
-      if (!state || !sameLogin(state.author, pull.author)) continue
+      if (!state) continue
       if (!this.trusted(c.author)) {
         // Only the author themselves can ask, and only with a review request GitHub let them make.
-        const asks = sameLogin(c.author, pull.author) && this.isMe(state.reviewer) && state.turn === 'reviewer' && pull.requested.some((r) => this.isMe(r))
+        const asks = sameLogin(c.author, state.author) && this.isMe(state.reviewer) && state.turn === 'reviewer' && pull.requested.some((r) => this.isMe(r))
         if (asks && item.declined !== state.updatedAt) invite = { from: c.author, focus: state.focus.map((f) => f.text), sentAt: state.updatedAt }
         continue
       }
+      // An agent's account may have opened it; then the person who sent it stands in as the author.
+      if (!sameLogin(state.author, pull.author) && !this.trusted(state.author)) continue
       if (!best || state.updatedAt >= best.state.updatedAt) best = { id: c.id, author: c.author, state }
     }
     // An agent started while we were reading: its run owns the state now.
@@ -260,6 +270,8 @@ export class Relay {
       if (!lifted) return
       i.hold = null
     }
+    // Pushing to a pull request another account opened takes this person's own Send, not a teammate's word.
+    if (job === 'fix' && !i.forced && !i.sent && !this.isMe(i.author)) return this.holdBack(i, 'trust', `${i.author} opened this pull request and you did not send it from here. Start your agent only if you want it to push there.`)
     if (!i.forced) {
       const verb = job === 'review' ? 'review' : 'fix'
       if (!this.settings.autoStart) return this.holdBack(i, 'manual', `Waiting for you to start the ${verb}.`)
@@ -493,13 +505,15 @@ export class Relay {
     if (!LOGIN.test(reviewer)) throw new Error('Type the GitHub username of a teammate')
     if (this.isMe(reviewer)) throw new Error('Choose somebody else: this is your own username')
     const i = await this.refresh(ref)
-    if (!this.isMe(i.author)) throw new Error('You can only send your own pull requests')
+    if (!this.isMine(i) && i.pullState === 'open') throw new Error('Add this pull request by its link first')
+    if (sameLogin(reviewer, i.author)) throw new Error(`${reviewer} opened this pull request, so GitHub cannot ask them to review it`)
     if (i.pullState !== 'open') throw new Error('This pull request is not open any more')
     if (this.running.has(i.key) || i.state?.working) throw new Error('An agent is working on it right now')
     const text = focus.trim().slice(0, 600)
-    const state = newState({ author: i.author, reviewer, focus: text ? [{ by: this.login, text }] : [], now: i.state?.updatedAt ?? new Date(this.now()).toISOString() })
+    const state = newState({ author: this.login, reviewer, focus: text ? [{ by: this.login, text }] : [], now: i.state?.updatedAt ?? new Date(this.now()).toISOString() })
     i.hold = null
     i.run = null
+    i.sent = true
     // First, so that a teammate GitHub refuses leaves no hand-off behind.
     try { await this.d.github.requestReview(i, reviewer) } catch (e) {
       if (!/collaborator|422|Not Found/i.test(errorText(e))) throw e
@@ -509,6 +523,37 @@ export class Relay {
     if (!this.trusted(reviewer)) await this.accepted(reviewer)
     await this.save(i, state)
     this.tell('info', i, `Sent to ${reviewer}`, i.title)
+  }
+
+  /** A pull request the search did not list, by its link. Returns its key. */
+  async add(link: string): Promise<string> {
+    const m = /^\s*(?:https?:\/\/([\w.-]+(?::\d+)?)\/)?([\w.-]+\/[\w.-]+)(?:\/pulls?\/|#)(\d+)(?:[/?#]\S*)?\s*$/.exec(link)
+    if (!m) throw new Error('Paste the link of a pull request, such as https://github.com/acme/shop/pull/42')
+    const ref = { repo: m[2]!, number: Number(m[3]) }
+    const other = (host: string) => new Error(`That pull request is on ${m[1]}, but PR Relay looks at ${host}. Change it under GitHub access.`)
+    const host = await this.d.github.host()
+    if (m[1] && host && !sameLogin(m[1], host)) throw other(host)
+    this.login = await this.d.github.me()
+    let i: Item
+    try { i = await this.refresh(ref) } catch (e) {
+      if (!/404|Not Found/i.test(errorText(e))) throw e
+      throw new Error(`${host ?? 'GitHub'} does not show ${refKey(ref)} to ${this.login}. Is that the right account, and does the organization allow this way in?`)
+    }
+    const real = /^https?:\/\/([^/]+)/.exec(i.url)?.[1]
+    if (m[1] && real && !sameLogin(m[1], real)) { this.items.delete(i.key); throw other(real) }
+    if (i.pullState !== 'open') { this.items.delete(i.key); throw new Error(`${i.key} is ${i.pullState === 'merged' ? 'merged already' : 'closed'}`) }
+    i.mine = true
+    this.touch()
+    return i.key
+  }
+  /** Another host or account: what is known here belongs to the old one. The pull requests keep their state. */
+  forget(): void {
+    if (this.running.size) throw new Error('An agent is working. Wait for it, or stop it first')
+    this.items.clear()
+    this.login = null
+    this.checkedAt = null
+    this.trouble = null
+    this.touch()
   }
 
   private async accepted(login: string): Promise<void> {

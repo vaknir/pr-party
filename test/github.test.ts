@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { remoteId } from '../src/checkout.ts'
 import { claudeArgs } from '../src/claude.ts'
-import type { Env } from '../src/exec.ts'
+import { ghHosts, type Env } from '../src/exec.ts'
 import { commentableLines, GhCli } from '../src/github.ts'
 
 /** A `gh` that writes down how it was called. */
@@ -31,6 +31,21 @@ test('odd repository names never reach the command', async () => {
 test('a missing sign-in is said in plain words', async () => {
   const f = await fakeGh('To get started with GitHub CLI, please run:  gh auth login', 4)
   await assert.rejects(f.gh.me(), /signed out of GitHub.*gh auth login --hostname git.corp.example/)
+})
+test('the search says what it may have missed, and keeps what an agent opened for me', async () => {
+  const row = (number: number, login: string) => ({ number, title: 't', html_url: 'u', updated_at: 'x', repository_url: 'https://git.corp.example/api/v3/repos/a/b', user: { login } })
+  const f = await fakeGh(`HTTP/2.0 200 OK\r\nX-Github-Sso: partial-results; organizations=1\r\n\r\n${JSON.stringify({ total_count: 300, incomplete_results: true, items: [row(1, 'nir'), row(2, 'Copilot')] })}`)
+  const found = await f.gh.involvingMe()
+  assert.deepEqual(found.map((r) => [r.repo, r.number, r.author, r.mine]), [['a/b', 1, 'nir', true], ['a/b', 2, 'Copilot', true]])
+  const gaps = (await f.gh.gaps()).join(' ')
+  assert.match(gaps, /single sign-on/)
+  assert.match(gaps, /gave up/)
+  assert.match(gaps, /2 of 300/)
+})
+test('hosts are read from gh without its tokens', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'gh-'))
+  await writeFile(join(dir, 'hosts.yml'), 'github.com:\n    users:\n        nir:\n            oauth_token: secret\n    user: nir\ngit.corp.example:\n    user: nir\n')
+  assert.deepEqual(await ghHosts({ GH_CONFIG_DIR: dir }), ['github.com', 'git.corp.example'])
 })
 test('line comments only land on lines the diff shows', () => {
   const lines = commentableLines('diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n one\n---- old\n+++ new\n three\ndiff --git a/y b/y\ndeleted file mode 100644\n--- a/y\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n')

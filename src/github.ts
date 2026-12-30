@@ -19,13 +19,17 @@ export type Pull = PullRef & {
   requested: string[]
 }
 export type RelayComment = { id: number; body: string; author: string }
-export type Listed = PullRef & { title: string; updatedAt: string; url: string; author: string }
+export type Listed = PullRef & { title: string; updatedAt: string; url: string; author: string; /** Mine to send, also when an agent's account opened it. */ mine: boolean }
 export type LineComment = { path: string; line: number; body: string }
 
 export interface GitHub {
   me(): Promise<string>
-  /** Open pull requests waiting for my review, and my own. */
+  /** Open pull requests waiting for my review, my own, and those assigned to me. */
   involvingMe(): Promise<Listed[]>
+  /** The host it looks at; null when only the server knows. */
+  host(): Promise<string | null>
+  /** Reasons why the last search may have missed something, in words for a person. */
+  gaps(): Promise<string[]>
   pull(ref: PullRef): Promise<Pull>
   /** Null: take it from the local copy. */
   diff(ref: PullRef): Promise<string | null>
@@ -52,16 +56,17 @@ export function assertRef(r: PullRef): PullRef {
 type Json = any
 
 export class GhCli implements GitHub {
-  private login: string | null = null
+  private missed: string[] = []
   private readonly env: () => Promise<Env>
-  private readonly host: () => Promise<string>
+  readonly host: () => Promise<string>
   constructor(env: () => Promise<Env>, host: () => Promise<string>) {
     this.env = env
     this.host = host
   }
 
-  private async api(path: string, opts: { method?: string; body?: unknown; accept?: string } = {}): Promise<string> {
+  private async api(path: string, opts: { method?: string; body?: unknown; accept?: string; headers?: boolean } = {}): Promise<string> {
     const args = ['api', '--hostname', await this.host(), '-X', opts.method ?? 'GET', path]
+    if (opts.headers) args.push('--include')
     if (opts.accept) args.push('-H', `Accept: ${opts.accept}`)
     if (opts.body !== undefined) args.push('--input', '-')
     try {
@@ -82,22 +87,36 @@ export class GhCli implements GitHub {
   }
 
   async me(): Promise<string> {
-    this.login ??= String((await this.json('user')).login)
-    return this.login
+    // Asked every time: `gh auth switch` can change the account while Orca is open.
+    return String((await this.json('user')).login)
   }
 
   async involvingMe(): Promise<Listed[]> {
-    const search = async (q: string) =>
-      (await this.json(`search/issues?per_page=50&sort=updated&q=${encodeURIComponent(`is:open is:pr archived:false ${q}`)}`)).items as Json[]
-    const [theirs, mine] = await Promise.all([search('review-requested:@me'), search('author:@me')])
+    const missed = new Set<string>()
+    const search = async (q: string) => {
+      const answer = await this.api(`search/issues?per_page=100&sort=updated&q=${encodeURIComponent(`is:open is:pr archived:false ${q}`)}`, { headers: true })
+      const cut = /\r?\n\r?\n/.exec(answer)
+      const found = JSON.parse(cut ? answer.slice(cut.index) : answer)
+      if (/^x-github-sso:\s*partial-results/im.test(cut ? answer.slice(0, cut.index) : '')) missed.add('GitHub left out an organization that uses single sign-on. Allow your GitHub login for it: gh auth refresh')
+      if (found.incomplete_results) missed.add('GitHub gave up before the search was complete.')
+      if (found.total_count > found.items.length) missed.add(`Only the newest ${found.items.length} of ${found.total_count} are looked at.`)
+      return found.items as Json[]
+    }
+    const [theirs, mine, assigned] = await Promise.all([search('review-requested:@me'), search('author:@me'), search('assignee:@me')])
+    const env = await this.env()
+    const variable = ((await this.host()) === 'github.com' ? ['GH_TOKEN', 'GITHUB_TOKEN'] : ['GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN']).find((k) => env[k])
+    if (variable) missed.add(`gh uses the token in ${variable}, which may not reach every repository.`)
+    this.missed = [...missed]
+    const own = new Set([...mine, ...assigned])
     const seen = new Map<string, Listed>()
-    for (const item of [...theirs, ...mine]) {
+    for (const item of [...theirs, ...own]) {
       const repo = String(item.repository_url).split('/').slice(-2).join('/')
-      const row = { repo, number: item.number, title: item.title, updatedAt: item.updated_at, url: item.html_url, author: item.user?.login ?? '' }
+      const row = { repo, number: item.number, title: item.title, updatedAt: item.updated_at, url: item.html_url, author: item.user?.login ?? '', mine: own.has(item) }
       seen.set(refKey(row), row)
     }
     return [...seen.values()]
   }
+  async gaps(): Promise<string[]> { return this.missed }
 
   async pull(ref: PullRef): Promise<Pull> {
     assertRef(ref)

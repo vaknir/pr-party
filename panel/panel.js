@@ -111,8 +111,8 @@ function listPage(d) {
     return rows.length > 0 && h('section', { class: `group ${id}`, 'data-id': id }, h('h2', {}, title), rows.map(card))
   }), endTrial(d), accessLine(d))
 }
-const through = (server) => (server ? `the MCP server “${server}”` : 'gh')
-const accessLine = (d) => ui.view === 'real' && h('p', { class: 'access-line soft', 'data-id': 'access' }, `Reads GitHub through ${through(d.server)}. `, h('button', { type: 'button', onclick: openAccess }, 'Change'))
+const through = (d) => (d.server ? `Reads GitHub through the MCP server “${d.server}”` : `Reads ${d.host} through gh`) + (d.me ? ` as ${d.me}. ` : '. ')
+const accessLine = (d) => ui.view === 'real' && h('p', { class: 'access-line soft', 'data-id': 'access' }, through(d), h('button', { type: 'button', onclick: openAccess }, 'Change'))
 const endTrial = (d) => d.demo && h('div', { class: 'alone', 'data-id': 'end' }, button('End the trial', () => act('demo', { on: false }).then(() => view('real')), 'small'))
 function emptyPage(d) {
   const track0 = h('div', { class: 'track at-right working', 'aria-hidden': 'true' }, h('span', { class: 'who' }, 'A'), h('span', { class: 'lane' }, h('span', { class: 'baton' })), h('span', { class: 'who' }, 'B'))
@@ -211,8 +211,31 @@ function suggest(repo) {
   ui.people[repo] = undefined // asked; the earlier teammates show until the answer is there
   orca.plugin.request('people', { view: ui.view, repo }, { timeoutMs: 60000 }).then((p) => { ui.people[repo] = p; draw() }).catch(() => {})
 }
+function nothingToSend(d) {
+  if (d.trouble) return h('p', { class: 'soft' }, 'PR Relay could not read your pull requests from GitHub.')
+  if (!d.checkedAt) return h('p', { class: 'soft' }, 'Looking for your pull requests…')
+  const busy = d.items.some((i) => (i.mine || same(i.author, me())) && i.pullState === 'open' && i.state)
+  return h('div', { class: 'none' },
+    h('b', {}, busy ? 'Your open pull requests are all with a teammate already' : 'No open pull requests found'),
+    h('p', {}, 'Looked for pull requests by ', h('strong', {}, me()), d.server ? ' through ' : ' on ', h('strong', {}, d.server || d.host), '. One you just opened can take a minute to show up.'),
+    d.gaps.map((g) => h('p', {}, g)),
+    ui.view === 'real' && h('div', { class: 'row' }, button(ui.busy === 'check' ? 'Looking…' : 'Look again', () => act('check'), 'small', { disabled: ui.busy === 'check' }), button(d.server ? 'Change server' : 'Change GitHub', openAccess, 'small')))
+}
+function linkBox(some) {
+  const submit = async (e) => {
+    e.preventDefault()
+    const el = e.target.querySelector('input')
+    if (!el.value.trim()) return
+    const key = await act('add', { link: el.value }, true)
+    if (key === null) return
+    el.value = ''
+    ui.draft.pr = key
+    draw()
+  }
+  return h('form', { class: 'ask', onsubmit: submit }, h('input', { 'aria-label': 'Link of a pull request', placeholder: some ? 'Another one? Paste its link' : 'Paste a pull request link', autocomplete: 'off', spellcheck: 'false', maxlength: 500 }), h('button', { class: 'btn small', type: 'submit', disabled: ui.busy === 'add' }, ui.busy === 'add' ? 'Adding…' : 'Add'))
+}
 function sendPage(d) {
-  const mine = d.items.filter((i) => same(i.author, me()) && i.pullState === 'open' && (!i.state || i.state.turn === 'done'))
+  const mine = d.items.filter((i) => (i.mine || same(i.author, me())) && i.pullState === 'open' && (!i.state || i.state.turn === 'done'))
   if (!mine.some((i) => i.key === ui.draft.pr)) ui.draft.pr = mine[0]?.key
   const repo = mine.find((i) => i.key === ui.draft.pr)?.repo
   if (repo) suggest(repo)
@@ -228,8 +251,9 @@ function sendPage(d) {
   }
   return h('main', { class: 'page', 'data-id': 'send' },
     h('div', { class: 'field', style: 'margin-top:4px' }, h('div', { class: 'label' }, 'Pull request'),
-      mine.length ? h('div', { class: 'pick' }, mine.map((i) => h('button', { type: 'button', 'aria-pressed': String(i.key === ui.draft.pr), onclick: set('pr', i.key) }, h('b', {}, i.title), h('span', { class: 'mono soft' }, i.key))))
-        : h('p', { class: 'soft' }, d.trouble ? 'PR Relay could not read your pull requests from GitHub.' : 'You have no open pull request that is free to send.')),
+      mine.length ? h('div', { class: 'pick' }, mine.map((i) => h('button', { type: 'button', 'aria-pressed': String(i.key === ui.draft.pr), onclick: set('pr', i.key) }, h('b', {}, i.title), h('span', { class: 'mono soft' }, i.key), !same(i.author, me()) && h('span', { class: 'soft opened' }, `Opened by ${i.author}. Your agent will push its fixes there.`))))
+        : nothingToSend(d),
+      ui.view === 'real' && linkBox(mine.length > 0)),
     h('div', { class: 'field' }, h('label', { for: 'to' }, 'Send to'),
       h('div', { class: 'ask handle' }, h('span', { class: 'soft', 'aria-hidden': 'true' }, '@'),
         h('input', { id: 'to', placeholder: 'GitHub username', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', maxlength: 100, oninput: (e) => { ui.draft.to = e.target.value; draw() } })),
@@ -250,7 +274,7 @@ async function openAccess() {
   go('access')
   const a = await act('access', {}, true)
   if (!a) return
-  ui.access = a
+  ui.access = { ...a, wanted: a.host }
   await look(a.server)
 }
 async function look(server, picks) {
@@ -272,9 +296,13 @@ function accessPage() {
   const f = a.found
   const gaps = f ? f.rows.filter((r) => r.required && r.problem) : []
   const choice = (name, title, sub) => h('button', { type: 'button', 'aria-pressed': String(a.pick === name), onclick: () => look(name) }, h('b', {}, title, a.server === name && h('span', { class: 'tag fixed' }, ' In use')), h('span', { class: 'soft' }, sub))
-  const use = async () => { if (await act('access-use', { server: a.pick, picks: f?.picks ?? {} })) { toast({ tone: 'done', title: a.pick ? `Connected through ${a.pick}` : 'Connected through gh' }); go('list') } }
+  const use = async () => { if (await act('access-use', { server: a.pick, picks: f?.picks ?? {}, host: a.wanted })) { toast({ tone: 'done', title: a.pick ? `Connected through ${a.pick}` : `Connected to ${a.wanted}` }); go('list') } }
   return h('main', { class: 'page', 'data-id': 'access' },
     h('div', { class: 'pick' }, choice('', 'gh', 'The GitHub program, with your own login'), a.servers.map((x) => choice(x.name, x.name, x.from === 'company' ? 'MCP server from your company’s Claude Code settings' : 'MCP server from your Claude Code settings'))),
+    !a.pick && h('div', { class: 'field', 'data-id': 'host' }, h('label', { for: 'host' }, 'GitHub host'),
+      h('div', { class: 'ask handle' }, h('input', { id: 'host', placeholder: 'github.com', autocomplete: 'off', spellcheck: 'false', maxlength: 200, value: a.host, oninput: (e) => { a.wanted = e.target.value.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); draw() } })),
+      a.hosts.length > 1 && h('div', { class: 'chips plain' }, a.hosts.map((x) => h('button', { type: 'button', 'data-id': x, 'aria-pressed': String(x === a.wanted), onclick: () => { a.wanted = x; document.getElementById('host').value = x; draw() } }, x))),
+      h('p', { class: 'hint' }, 'Where your pull requests are. Companies often have their own, such as github.example.com.')),
     a.servers.length === 0 && h('p', { class: 'hint-line soft' }, 'No MCP servers in your Claude Code settings.'),
     a.looking && !f && h('p', { class: 'say' }, `Asking ${a.pick} for its tools…`),
     a.problem && h('div', { class: 'trouble flush' }, h('b', {}, 'This server cannot be used yet'), a.problem),
@@ -285,7 +313,7 @@ function accessPage() {
           !r.tool && h('option', { value: '', selected: true }, 'Choose a tool'), f.tools.map((t) => h('option', { value: t, selected: t === r.tool }, t))),
         r.problem && h('p', {}, r.problem), r.note && h('p', {}, r.note))))),
     f && h('p', { class: 'hint-line soft' }, 'Choose a server only if you may use it from programs other than Claude Code. With a server, gh is not used at all. Git still fetches and pushes with your own login.'),
-    a.pick !== a.server || f ? h('div', { class: 'field' }, button(ui.busy === 'access-use' ? 'Checking…' : `Use ${a.pick || 'gh'}`, use, 'go', { disabled: Boolean(a.pick && (!f || a.looking || gaps.length)) || ui.busy === 'access-use' })) : null)
+    a.pick !== a.server || f || (!a.pick && a.wanted !== a.host) ? h('div', { class: 'field' }, button(ui.busy === 'access-use' ? 'Checking…' : `Use ${a.pick || a.wanted || 'gh'}`, use, 'go', { disabled: Boolean(a.pick && (!f || a.looking || gaps.length)) || ui.busy === 'access-use' })) : null)
 }
 
 function draw() {

@@ -6,7 +6,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { claudeAgent } from './claude.ts'
 import { GitCheckouts, matchClone } from './checkout.ts'
 import { DEMO, LocalGitHub } from './demo.ts'
-import { loginShellEnv, type Env } from './exec.ts'
+import { ghHosts, loginShellEnv, type Env } from './exec.ts'
 import { GhCli, type GitHub, type Pull } from './github.ts'
 import { listServers, McpClient, SignInNeeded, type Tool } from './mcp.ts'
 import { matchTools, McpGitHub, missing, type Picks } from './mcp-github.ts'
@@ -68,7 +68,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
 
   // The way to GitHub: `gh`, or one MCP server from the person's Claude Code settings, never both.
-  const gh = new GhCli(env, async () => String((await raw()).githubHost || 'github.com'))
+  const ghHost = async () => String((await raw()).githubHost ?? '').trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '') || 'github.com'
+  const gh = new GhCli(env, ghHost)
   const chosen = async () => String((await raw()).mcpServer ?? '').trim()
   const connect = async (name: string): Promise<{ client: McpClient; tools: Tool[] }> => {
     const server = (await listServers(await env())).find((x) => x.name === name)
@@ -170,7 +171,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       return JSON.parse(JSON.stringify((await fn(i, relayFor(i.view))) ?? null))
     })
   const s = (v: unknown) => String(v ?? '')
-  handle('state', async (_i, r) => ({ ...r.snapshot(), demo: demo !== null, server: await chosen() }))
+  handle('state', async (_i, r) => ({ ...r.snapshot(), demo: demo !== null, server: await chosen(), host: await ghHost() }))
   handle('check', (_i, r) => r.tick())
   handle('send', async (i, r) => {
     await r.send({ repo: s(i.repo), number: Number(i.number) }, s(i.reviewer), s(i.focus))
@@ -183,8 +184,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return r.decide(s(i.key), i.choice, s(i.note))
   })
   handle('clear-notices', (_i, r) => r.clearNotices())
+  handle('add', (i, r) => r.add(s(i.link)))
   handle('people', (i, r) => r.people(s(i.repo)))
-  handle('access', async () => ({ server: await chosen(), servers: (await listServers(await env())).map(({ name, from }) => ({ name, from })) }))
+  handle('access', async () => ({ server: await chosen(), host: await ghHost(), hosts: await ghHosts(await env()), servers: (await listServers(await env())).map(({ name, from }) => ({ name, from })) }))
   const picked = (v: unknown): Picks => Object.fromEntries(Object.entries((v ?? {}) as object).filter((e) => typeof e[1] === 'string')) as Picks
   handle('access-tools', async (i) => {
     const saved = ((await orca.storage.get('mcp.picks')) as Record<string, Picks> | null)?.[s(i.server)]
@@ -195,6 +197,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   })
   handle('access-use', async (i) => {
     const name = s(i.server)
+    const host = s(i.host).trim().toLowerCase()
+    if (!name && !/^[\w.-]+(:\d+)?$/.test(host)) throw new Error('Type the name of your GitHub host, such as github.example.com')
+    if (!name) await new GhCli(env, async () => host).me() // says so when there is no login for it
+    const moved = name !== (await chosen()) || (!name && host !== (await ghHost()))
+    if (moved) real.forget()
     if (name) {
       // Two read-only questions first, so a server that cannot work is never chosen.
       const picks = picked(i.picks)
@@ -204,6 +211,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       access?.client.close()
       access = next
     } else { access?.client.close(); access = null }
+    if (!name) await orca.host.call('settings.set', { key: 'githubHost', value: host })
     await orca.host.call('settings.set', { key: 'mcpServer', value: name })
     await real.tick()
   })

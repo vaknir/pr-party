@@ -51,6 +51,12 @@ Invite the other person under Settings → Collaborators on GitHub. When they ha
 3. **Author:** when the review is in, your agent fixes, commits and pushes by itself, and the turn goes back.
 4. Both of you see "Ready for … to merge", or "Your call" if the agents need a person.
 
+### "No open pull requests found"
+
+The page says which account and which GitHub it looked at. If that is not where your pull request is, press **Change GitHub**. PR Relay also lists pull requests assigned to you, and those Copilot opened for you.
+
+A pull request can still be missing: GitHub's search lags behind by a minute or so, a login may not reach every organization, and another agent's account may have opened it. Paste its link under **Pull request** and press **Add**. If you send one that somebody else opened, your agent pushes its fixes to that branch.
+
 ### On every pull request
 
 | | |
