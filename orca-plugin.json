@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "pr-party",
   "name": "PR Party",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Send a pull request to a teammate: their Claude Code reviews, yours fixes, and you both see whose turn it is until it is ready to merge.",
   "author": { "name": "vaknir", "url": "https://github.com/vaknir" },
   "repository": "https://github.com/vaknir/pr-party",

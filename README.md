@@ -22,7 +22,7 @@ The trial makes a small project with a real bug in it and two pretend teammates,
 
 ### Both of you
 
-In Orca, open Settings → Plugins, press **Turn on plugins**, then **Add plugin** → **From a Git URL…** and paste `https://github.com/vaknir/pr-party#main`. Approve what Orca lists. If PR Party is in Orca's plugin browser, you can install it from there instead.
+In Orca, open Settings → Plugins, press **Turn on plugins**, then **Add plugin** → **From a Git URL…** and paste `https://github.com/vaknir/pr-party`. Approve what Orca lists. Once PR Party is in Orca's plugin browser, you can install it from there instead.
 
 PR Party uses the GitHub login that `gh` and Git already have on your computer. If one is missing or has expired, the panel says so, with the command that fixes it.
 
@@ -30,7 +30,7 @@ Both of you need write access to the repository the pull request is in, and have
 
 ### Updates
 
-Installed from the Git URL ending in `#main`: Settings → Plugins → PR Party → **Check for update**. Without `#main`, Orca stays on the version it first installed; add the plugin again with it. Loaded from a folder: `git pull` in that folder, and Orca reloads it by itself. Keep only one of the two, or both copies look for work.
+Installed from the plugin browser: Orca updates it by itself. Installed from the Git URL: Settings → Plugins → PR Party → **Check for update** brings the newest release; add `#main` to the URL to follow every change instead. Loaded from a folder: `git pull` in that folder, and Orca reloads it by itself. Keep only one of the two, or both copies look for work.
 
 ### Coming from PR Relay
 

@@ -66,7 +66,7 @@ export class McpClient {
       const { config, name } = this.server
       if (config.type === 'sse') throw new Error(`"${name}" uses the older SSE connection, which PR Party does not support.`)
       this.wire = config.url ? new WebWire(config, this.env, name) : new CommandWire(config, this.env, name, () => { this.ready = null })
-      await this.request('initialize', { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'pr-party', version: '0.9.0' } })
+      await this.request('initialize', { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'pr-party', version: '0.9.1' } })
       await this.wire.send({ jsonrpc: '2.0', method: 'notifications/initialized' })
     })().catch((e) => { this.close(); throw e }))
   }
