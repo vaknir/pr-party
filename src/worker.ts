@@ -8,6 +8,7 @@ import { GitCheckouts, matchClone } from './checkout.ts'
 import { DEMO, LocalGitHub } from './demo.ts'
 import { loginShellEnv, type Env } from './exec.ts'
 import { GhCli, type Pull } from './github.ts'
+import { LOGIN } from './state.ts'
 import { Relay, type Notice, type Settings, type Snapshot } from './relay.ts'
 
 const POLL_MS = 60_000
@@ -66,12 +67,14 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   // "Try it alone": two people, one computer, a pretend GitHub. The agents are real.
   let demo: { you: Relay; dana: Relay; timer: NodeJS.Timeout } | null = null
+  const account = String(process.env.USER ?? process.env.USERNAME ?? '')
+  const person = LOGIN.test(account) && account.toLowerCase() !== 'dana' ? account : 'alex'
   const demoDir = join(root, 'demo')
   const demoWorld = async () => new LocalGitHub(join(demoDir, 'github'), await env())
   const startDemo = async (world: LocalGitHub) => {
     const side = async (view: 'you' | 'dana', mate: string) => {
       const r = new Relay({
-        github: world.as(view), checkouts: new GitCheckouts(join(demoDir, view), env, async () => null), agent: claudeAgent, store: store(`demo.${view}.`),
+        github: world.as(view === 'you' ? person : view), checkouts: new GitCheckouts(join(demoDir, view), env, async () => null), agent: claudeAgent, store: store(`demo.${view}.`),
         settings: async () => ({ ...(await settings()), team: [mate], autoStart: true, testCommand: 'npm test' }), env, notify: notify(view), changed
       })
       await r.load()
@@ -80,7 +83,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
     for (const v of ['you', 'dana']) await mkdir(join(demoDir, v), { recursive: true })
     const you = await side('you', 'dana')
-    const dana = await side('dana', 'you')
+    const dana = await side('dana', person)
     const timer = setInterval(() => { void you.tick(); void dana.tick() }, DEMO_POLL_MS)
     demo = { you, dana, timer }
     relays = [real, you, dana]
@@ -143,7 +146,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     await orca.storage.set('demo.on', i.on === true)
     if (i.on !== true) return changed()
     const world = await demoWorld()
-    await world.create({ ...DEMO, author: 'you' })
+    await world.create({ ...DEMO, author: person })
     await startDemo(world)
     changed()
   })

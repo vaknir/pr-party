@@ -1,6 +1,6 @@
 // Draws what the worker knows. Everything from a pull request is set as text, never as HTML.
 const orca = window.orca
-const ui = { view: 'real', page: 'list', key: null, data: null, draft: {}, seen: Date.now(), busy: false }
+const ui = { view: null, page: 'list', key: null, data: null, draft: {}, seen: Date.now(), busy: false }
 try { Object.assign(ui, JSON.parse(sessionStorage.getItem('ui') ?? '{}')) } catch { /* a fresh start */ }
 
 // --- a very small renderer: builds elements, then moves the changes into the page, so inputs
@@ -28,7 +28,7 @@ function morph(from, to) {
   if (from.nodeType !== to.nodeType || from.nodeName !== to.nodeName || from.getAttribute?.('data-id') !== to.getAttribute?.('data-id')) return from.replaceWith(to)
   if (from.nodeType === 3) { if (from.data !== to.data) from.data = to.data; return }
   for (const { name } of [...from.attributes]) if (!to.hasAttribute(name) && !(name === 'open' && from.nodeName === 'DETAILS')) from.removeAttribute(name)
-  for (const { name, value } of to.attributes) if (from.getAttribute(name) !== value) from.setAttribute(name, value)
+  for (const { name, value } of to.attributes) if (from.getAttribute(name) !== value && !(name === 'open' && from.nodeName === 'DETAILS')) from.setAttribute(name, value)
   from.__on = to.__on
   listen(from)
   const next = [...to.childNodes]
@@ -72,7 +72,7 @@ function groupOf(i) {
 function headline(i) {
   const s = i.state
   if (i.hold) return i.hold.kind === 'login' ? 'Claude Code needs you to sign in' : i.hold.kind === 'stopped' ? 'You stopped your agent' : i.hold.kind === 'error' ? 'Your agent could not finish' : 'Your turn to start'
-  if (s.turn === 'done') return s.reviewedSha && i.headSha !== s.reviewedSha ? 'New commits since the review' : 'Ready for you to merge'.replace('you', same(s.author, me()) ? 'you' : cap(s.author))
+  if (s.turn === 'done') return s.reviewedSha && i.headSha !== s.reviewedSha ? 'New commits since the review' : `Ready for ${same(s.author, me()) ? 'you' : cap(s.author)} to merge`
   if (s.turn === 'person') return asksMe(i) ? 'Your call' : `Waiting for ${cap(s.ask.who)} to decide`
   const who = s.turn === 'reviewer' ? s.reviewer : s.author
   const verb = s.turn === 'reviewer' ? 'review' : 'fix'
@@ -82,7 +82,7 @@ function headline(i) {
 const holder = (s) => (s.turn === 'reviewer' ? s.reviewer : s.turn === 'author' ? s.author : s.turn === 'person' ? s.ask.who : null)
 
 // --- parts
-const initials = (login) => login.slice(0, 2).toUpperCase()
+const initials = (login) => login.charAt(0).toUpperCase()
 function track(i, big) {
   const s = i.state
   const at = holder(s)
@@ -107,15 +107,17 @@ function listPage(d) {
   return h('main', { class: 'page', 'data-id': `list-${ui.view}` }, groups.map(([id, title]) => {
     const rows = items.filter((i) => groupOf(i) === id)
     return rows.length > 0 && h('section', { class: `group ${id}`, 'data-id': id }, h('h2', {}, title), rows.map(card))
-  }), d.demo && ui.view === 'you' && h('div', { class: 'alone' }, button('End the trial', () => act('demo', { on: false }).then(() => view('real')), 'small')))
+  }), endTrial(d))
 }
+const endTrial = (d) => d.demo && h('div', { class: 'alone', 'data-id': 'end' }, button('End the trial', () => act('demo', { on: false }).then(() => view('real')), 'small'))
 function emptyPage(d) {
   const track0 = h('div', { class: 'track at-right working', 'aria-hidden': 'true' }, h('span', { class: 'who' }, 'A'), h('span', { class: 'lane' }, h('span', { class: 'baton' })), h('span', { class: 'who' }, 'B'))
   return h('main', { class: 'page', 'data-id': `empty-${ui.view}` },
     h('div', { class: 'empty' }, track0, h('h2', {}, 'Hand a pull request to a teammate\u2019s agent'),
       h('p', {}, 'It reviews, yours fixes, and you both see whose turn it is. A person always merges.'),
       ui.view !== 'dana' && button('Send a pull request', () => go('send'), 'go')),
-    ui.view === 'real' && h('div', { class: 'alone' }, h('b', {}, 'Try it alone first'),
+    endTrial(d),
+    !d.demo && h('div', { class: 'alone', 'data-id': 'try' }, h('b', {}, 'Try it alone first'),
       h('p', {}, 'A made-up project with a real bug, and a pretend teammate called Dana. Both sides run your own Claude Code, about three short runs. Nothing goes to GitHub.'),
       button(ui.busy === 'demo' ? 'Setting up…' : 'Start the trial', () => act('demo', { on: true }).then((ok) => ok && view('you')), 'small', { disabled: ui.busy === 'demo' })))
 }
@@ -123,7 +125,7 @@ function emptyPage(d) {
 function livePart(i) {
   const rows = (i.run?.activity ?? []).slice(live(i) ? -5 : -4)
   if (!live(i)) return null
-  return h('div', { class: 'live now' }, h('ul', {}, rows.length ? rows.map((a) => h('li', { class: a.kind }, icon(a.kind, 15), h('span', { class: 'txt' }, stepText(a)))) : h('li', {}, icon('step', 15), h('span', { class: 'txt' }, 'Starting'))))
+  return h('div', { class: 'live now' }, h('ul', {}, rows.length ? rows.map((a) => h('li', { class: `a-${a.kind}` }, icon(a.kind, 15), h('span', { class: 'txt' }, stepText(a)))) : h('li', {}, icon('step', 15), h('span', { class: 'txt' }, 'Starting'))))
 }
 function askBox(i, placeholder, label) {
   const key = `steer:${i.key}`
@@ -165,14 +167,14 @@ function onePage(d) {
     h('section', { class: `stage ${i.hold || asksMe(i) ? 'you' : s.turn === 'done' ? 'finished' : ''}` },
       track(i, true),
       h('div', { class: 'names' }, h('div', {}, h('b', {}, nameOf(s.author)), h('div', { class: 'soft' }, 'author')), h('div', { class: 'rounds' }, `Round ${s.round} of ${s.maxRounds}`), h('div', {}, h('b', {}, nameOf(s.reviewer)), h('div', { class: 'soft' }, 'reviewer'))),
-      h('p', { class: 'say' }, headline(i)), sub && !live(i) && h('p', {}, sub),
+      h('p', { class: 'say' }, headline(i)), sub && !live(i) && h('p', {}, cap(sub)),
       livePart(i),
       live(i) && askBox(i, 'Also check…', 'Something else the agent should look at'),
       later && askBox(i, 'Add something for your agent\u2019s next turn', 'Something for your agent\u2019s next turn'),
       asksMe(i) && !live(i) && decision(i),
       h('div', { class: 'row' },
         i.hold && button(i.hold.kind === 'error' || i.hold.kind === 'login' || i.hold.kind === 'stopped' ? 'Try again' : 'Start my agent', () => act('start', { key: i.key }), 'go'),
-        s.turn === 'done' && button('Open the pull request', () => orca.shell?.openExternal(i.url), 'main'),
+        s.turn === 'done' && ui.view === 'real' && button('Open the pull request', () => orca.shell?.openExternal(i.url), 'main'),
         s.turn === 'done' && mine && i.headSha !== s.reviewedSha && button('Send again', () => { ui.draft.pr = i.key; ui.draft.to = s.reviewer; go('send') }),
         live(i) && button('Stop', () => act('stop', { key: i.key }), 'small'),
         !live(i) && i.run?.sessionId && button('Open in Claude Code', () => act('open-session', { key: i.key }), 'small'))),
@@ -183,7 +185,7 @@ function onePage(d) {
 }
 function finding(f) {
   const label = { open: { blocker: 'Blocker', major: 'Major', minor: 'Minor' }[f.severity], fixed: 'Fixed', disputed: 'Disputed' }[f.status]
-  return h('details', { class: 'finding', 'data-id': f.id }, h('summary', {}, h('b', {}, f.title), h('span', { class: `tag ${f.status}` }, label), f.file && h('span', { class: 'mono' }, f.file + (f.line ? `:${f.line}` : ''))),
+  return h('details', { class: 'finding', 'data-id': f.id, open: f.status === 'disputed' }, h('summary', {}, h('b', {}, f.title), h('span', { class: `tag ${f.status}` }, label), f.file && h('span', { class: 'mono' }, f.file + (f.line ? `:${f.line}` : ''))),
     h('div', { class: 'body' }, h('p', {}, f.detail), f.reply && h('p', { class: 'reply' }, f.reply)))
 }
 
@@ -212,7 +214,7 @@ function sendPage(d) {
 }
 
 const newsPage = (d) => h('main', { class: 'page', 'data-id': 'news' }, d.notices.length
-  ? [d.notices.map((n) => h('button', { class: `note ${n.tone}`, type: 'button', onclick: () => go('one', n.key) }, h('i'), h('b', {}, n.title), h('span', { class: 'soft' }, ago(n.at)), h('p', {}, n.body))), h('div', { class: 'field' }, button('Clear all', () => act('clear-notices'), 'small'))]
+  ? [d.notices.map((n) => h('button', { class: `note ${n.tone}`, type: 'button', onclick: () => go('one', n.key) }, h('i'), h('b', {}, cap(n.title)), h('span', { class: 'soft' }, ago(n.at)), h('p', {}, cap(n.body)))), h('div', { class: 'field' }, button('Clear all', () => act('clear-notices'), 'small'))]
   : h('div', { class: 'empty' }, h('h2', {}, 'No news yet'), h('p', {}, 'You will see here when an agent starts, finishes, or needs you.')))
 
 function draw() {
@@ -227,7 +229,7 @@ function draw() {
     h('header', { class: 'bar' },
       !top && h('button', { class: 'icon back', type: 'button', 'aria-label': 'Back', onclick: () => go('list') }, icon('back', 18)),
       ui.page === 'one' ? h('span', { class: 'where mono soft' }, ui.key) : h('h1', {}, title ?? 'PR Relay'),
-      ui.page === 'one' && h('button', { class: 'icon', type: 'button', 'aria-label': 'Open on GitHub', title: 'Open on GitHub', onclick: () => { const i = d.items.find((x) => x.key === ui.key); if (i) orca.shell?.openExternal(i.url) } }, icon('out')),
+      ui.page === 'one' && ui.view === 'real' && h('button', { class: 'icon', type: 'button', 'aria-label': 'Open on GitHub', title: 'Open on GitHub', onclick: () => { const i = d.items.find((x) => x.key === ui.key); if (i) orca.shell?.openExternal(i.url) } }, icon('out')),
       top && h('button', { class: 'icon', type: 'button', 'aria-label': 'Check now', title: 'Check now', onclick: () => act('check') }, icon('refresh')),
       top && h('button', { class: 'icon', type: 'button', 'aria-label': fresh ? 'What happened, new' : 'What happened', title: 'What happened', onclick: () => { ui.seen = Date.now(); go('news') } }, icon('bell'), fresh && h('span', { class: 'dot' })),
       top && ui.view !== 'dana' && h('button', { class: 'icon', type: 'button', 'aria-label': 'Send a pull request', title: 'Send a pull request', onclick: () => go('send') }, icon('send'))),
@@ -241,7 +243,7 @@ function draw() {
 
 // --- talking to the worker
 function go(page, key = null) { ui.page = page; ui.key = key; draw(); scrollTo(0, 0) }
-function view(v) { ui.view = v; ui.page = 'list'; ui.data = null; return refresh() }
+function view(v) { document.getElementById('toasts').replaceChildren(); ui.view = v; ui.page = 'list'; ui.data = null; return refresh() }
 async function act(name, input = {}, wantValue = false) {
   ui.busy = name
   draw()
@@ -260,22 +262,23 @@ let asking = null
 let again = false
 function refresh() {
   if (asking) { again = true; return asking }
-  const v = ui.view
+  const v = ui.view ?? 'you' // the trial first, when there is one
   return (asking = orca.plugin.request('state', { view: v }).then((d) => {
+    ui.view ??= v
     if (v !== ui.view) return
     if (v !== 'real' && !d.demo) { ui.view = 'real'; ui.page = 'list'; again = true; return }
     ui.data = d
     draw()
   }).catch((e) => toast({ tone: 'trouble', title: 'PR Relay is not answering', body: e.message })).finally(() => {
     asking = null
-    if (again || v !== ui.view) { again = false; return refresh() }
+    if (again || (ui.view && v !== ui.view)) { again = false; return refresh() }
   }))
 }
 function toast(n) {
   const box = document.getElementById('toasts')
   const leave = () => { el.classList.add('leaving'); setTimeout(() => el.remove(), 260) }
-  const el = h('button', { class: `toast ${n.tone}`, type: 'button', onclick: () => { leave(); if (n.key) go('one', n.key) } }, h('i'), h('b', {}, n.title), n.body && h('p', {}, n.body))
-  while (box.children.length > 1) box.firstChild.remove()
+  const el = h('button', { class: `toast ${n.tone}`, type: 'button', onclick: () => { leave(); if (n.key) go('one', n.key) } }, h('i'), h('b', {}, cap(n.title)), n.body && h('p', {}, cap(n.body)))
+  while (box.children.length > 0) box.firstChild.remove()
   box.append(el)
   setTimeout(leave, n.tone === 'trouble' || n.tone === 'you' ? 9000 : 5000)
 }

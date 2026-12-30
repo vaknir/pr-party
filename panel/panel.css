@@ -14,7 +14,11 @@
   --mono: var(--orca-font-mono, ui-monospace, monospace);
   --ease: cubic-bezier(.2, .8, .2, 1);
 }
+:root { color-scheme: light; scrollbar-width: thin; scrollbar-color: color-mix(in oklab, var(--fg) 22%, transparent) transparent; }
 :root.dark {
+  color-scheme: dark;
+  --lift: color-mix(in oklab, var(--fg) 7%, var(--bg));
+  --lift-2: color-mix(in oklab, var(--fg) 15%, var(--bg));
   --baton: #ff6a3d;
   --baton-ink: #ff8a63;
   --good: #3ecf8e;
@@ -92,7 +96,7 @@ svg { display: block; }
 @keyframes run-left { 50% { transform: translateX(22px) scaleX(1.25); } }
 @keyframes run-right { 50% { transform: translateX(-22px) scaleX(1.25); } }
 .finished .baton { left: 0; width: 100%; background: var(--good); height: 2px; margin-top: -1px; }
-.finished .who { background: var(--good-wash); color: var(--good); }
+.finished .who { background: color-mix(in oklab, var(--good) 18%, var(--bg)); color: var(--good); }
 .track.big { --w: 44px; height: 48px; margin-top: 0; }
 .track.big .baton { width: 34px; height: 8px; margin-top: -4px; border-radius: 5px; }
 .track.big.at-right .baton { left: calc(100% - 34px); }
@@ -115,7 +119,7 @@ svg { display: block; }
 .live li { display: grid; grid-template-columns: 16px 1fr; gap: 8px; padding: 2.5px 0; color: var(--soft); overflow-wrap: anywhere; }
 .live li svg { margin-top: 3px; }
 .live li:last-child { color: var(--fg); }
-.live li.you { color: var(--baton-ink); }
+.live li.a-you { color: var(--baton-ink); }
 .live.now li:last-child .txt { background: linear-gradient(90deg, var(--fg) 35%, var(--soft) 50%, var(--fg) 65%) 0 / 300% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shine 2.6s linear infinite; }
 @keyframes shine { from { background-position: 100% 0; } to { background-position: 0 0; } }
 

@@ -22,6 +22,13 @@ const minor = {
 function script(cwd, prompt, steers) {
   const at = (p) => `${cwd}/${p}`
   const focus = steers.length ? [`Asked during the review: ${steers.at(-1)}`] : []
+  // Put the words "may disagree" in the focus note to see the two agents disagree.
+  if (/Fix the open findings/.test(prompt) && /may disagree/i.test(prompt)) return [
+    [text('Checking both findings against the code first.'), use('Read', { file_path: at('src/pay.js') })],
+    [use('StructuredOutput', { summary: 'No change', findings: [
+      { id: 'r1-1', action: 'disagree', reply: 'The provider already drops a second payment for the same order.' },
+      { id: 'r1-2', action: 'disagree', reply: 'Declined cards answer with 200, so they never reach this branch.' }] })]
+  ]
   if (/Fix the open findings/.test(prompt)) return [
     [text('Checking both findings against the code first.'), use('Read', { file_path: at('src/pay.js') })],
     [use('Read', { file_path: at('src/provider.js') })],

@@ -1,6 +1,6 @@
 // Everything PR Relay needs from GitHub. `gh` is the first way in; an approved MCP server or
 // another client can take its place by implementing `GitHub`.
-import { run, type Env } from './exec.ts'
+import { CommandError, run, type Env } from './exec.ts'
 
 export type PullRef = { repo: string; number: number }
 export type Pull = PullRef & {
@@ -61,11 +61,18 @@ export class GhCli implements GitHub {
     const args = ['api', '--hostname', await this.host(), '-X', opts.method ?? 'GET', path]
     if (opts.accept) args.push('-H', `Accept: ${opts.accept}`)
     if (opts.body !== undefined) args.push('--input', '-')
-    const out = await run('gh', args, {
-      env: await this.env(), timeoutMs: 40_000,
-      input: opts.body === undefined ? undefined : JSON.stringify(opts.body)
-    })
-    return out.stdout
+    try {
+      const out = await run('gh', args, {
+        env: await this.env(), timeoutMs: 40_000,
+        input: opts.body === undefined ? undefined : JSON.stringify(opts.body)
+      })
+      return out.stdout
+    } catch (e) {
+      const said = e instanceof CommandError ? e.stderr : ''
+      if (/gh auth login|HTTP 401|Bad credentials/i.test(said)) throw new Error('Sign in to GitHub first: run `gh auth login` in a terminal.')
+      if (/was not found on this computer/.test(String(e))) throw new Error('PR Relay reads GitHub with the `gh` program. Install it from cli.github.com, then run `gh auth login`.')
+      throw e
+    }
   }
   private async json(path: string, opts?: { method?: string; body?: unknown }): Promise<Json> {
     return JSON.parse(await this.api(path, opts))

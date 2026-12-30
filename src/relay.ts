@@ -216,8 +216,8 @@ export class Relay {
     const s = item.state
     if (!s || !before || before.updatedAt === s.updatedAt) return
     const other = this.isMe(s.author) ? s.reviewer : s.author
-    if (s.turn === 'done' && before.turn !== 'done') this.tell('done', item, `${item.key} is ready to merge`, `${other}'s agent has nothing left to raise.`)
-    else if (s.turn === 'person' && s.ask && this.isMe(s.ask.who) && before.turn !== 'person') this.tell('you', item, `${item.key} needs you`, s.ask.why)
+    if (s.turn === 'done' && before.turn !== 'done') this.tell('done', item, `Ready to merge: ${item.title}`, `${other}'s agent has nothing left to raise.`)
+    else if (s.turn === 'person' && s.ask && this.isMe(s.ask.who) && before.turn !== 'person') this.tell('you', item, `Needs you: ${item.title}`, s.ask.why)
     else if (s.working && !before.working && this.isMe(s.author) && s.turn === 'reviewer') this.tell('start', item, `${s.reviewer}'s agent started reviewing`)
   }
 
@@ -252,7 +252,7 @@ export class Relay {
   private holdBack(i: Item, kind: Hold['kind'], text: string): void {
     i.hold = { kind, text }
     i.forced = false
-    this.tell(kind === 'manual' || kind === 'limit' ? 'you' : 'trouble', i, `${i.key}: ${kind === 'login' ? 'Claude Code needs you to sign in' : 'your turn'}`, text)
+    this.tell(kind === 'manual' || kind === 'limit' ? 'you' : 'trouble', i, kind === 'login' ? 'Claude Code needs you to sign in' : `${kind === 'error' ? 'Your agent could not finish' : 'Your turn'}: ${i.title}`, text)
   }
 
   private launch(i: Item, job: Job): void {
@@ -278,7 +278,7 @@ export class Relay {
         state.focus.push(...i.pendingFocus.splice(0).map((text) => ({ by: this.login!, text })))
         state.working = true
         await this.save(i, state)
-        this.tell('start', i, job === 'review' ? `Your agent is reviewing ${i.key}` : `Your agent is fixing ${i.key}`)
+        this.tell('start', i, job === 'review' ? 'Your agent started reviewing' : 'Your agent started fixing')
         if (job === 'review') await this.review(i, state)
         else await this.fix(i, state)
         i.forced = false
@@ -372,7 +372,7 @@ export class Relay {
     if (state.tests !== 'passed') state.notChecked.push('Tests: nobody ran them for this round')
     state.summary = out.summary
     state.reviewedSha = headSha
-    if (state.tests === 'passed') state.checked.push(`Tests passed on ${state.author}'s laptop`)
+    if (state.tests === 'passed') state.checked.push(`Tests passed after ${state.author}'s fix`)
 
     const disputed = state.findings.filter((f) => f.status === 'disputed')
     // After the first round only real problems keep the loop going; small ones are left as comments.
@@ -387,9 +387,9 @@ export class Relay {
     await this.postReview(pull, headSha, state, fresh, lines)
     i.handled = [...i.handled, `review:${state.round}:${headSha}:`].slice(-20)
     await this.save(i, state)
-    if (state.turn === 'done') this.tell('done', i, `Review finished: ${i.key} is ready to merge`)
-    else if (state.turn === 'person') this.tell('you', i, `${i.key} needs a person`, state.ask!.why)
-    else this.tell('info', i, `Review finished: ${count(open.length, 'finding')}`, `${state.author}'s agent is next on ${i.key}`)
+    if (state.turn === 'done') this.tell('done', i, `Ready to merge: ${i.title}`, 'Your agent has nothing left to raise.')
+    else if (state.turn === 'person') this.tell('you', i, `${this.isMe(state.ask!.who) ? 'Needs you' : `Needs ${state.ask!.who}`}: ${i.title}`, state.ask!.why)
+    else this.tell('info', i, `Review finished: ${count(open.length, 'finding')}`, `${state.author}'s agent is next: ${i.title}`)
   }
 
   private async postReview(pull: Pull, sha: string, state: RelayState, fresh: Finding[], lines: Map<string, Set<number>>): Promise<void> {
@@ -449,13 +449,13 @@ export class Relay {
     if (disputed.length) return this.askPerson(i, state, state.reviewer, `${state.author}'s agent disagrees with ${count(disputed.length, 'finding')}.`)
     if (!sha) return this.askPerson(i, state, state.author, `${state.author}'s agent did not change anything.`)
     await this.toReviewer(i, state)
-    this.tell('info', i, 'Fix pushed', `${state.reviewer}'s agent is next on ${i.key}`)
+    this.tell('info', i, 'Fix pushed', `${state.reviewer}'s agent is next: ${i.title}`)
   }
 
   private async askPerson(i: Item, state: RelayState, who: string, why: string): Promise<void> {
     Object.assign(state, { working: false, turn: 'person', ask: { who, why } })
     await this.save(i, state)
-    this.tell('you', i, `${i.key} needs ${this.isMe(who) ? 'you' : who}`, why)
+    this.tell('you', i, `${this.isMe(who) ? 'Needs you' : `Needs ${who}`}: ${i.title}`, why)
   }
   private async toReviewer(i: Item, state: RelayState): Promise<void> {
     Object.assign(state, { working: false, turn: 'reviewer', ask: null, round: state.round + 1 })

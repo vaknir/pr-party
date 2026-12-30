@@ -69,7 +69,7 @@ test('a full round between two people ends with a pull request that is ready', a
   assert.match(await w.hub.as('nir').diff(w.ref), /idempotencyKey: order\.id/)
   assert.deepEqual(w.requests.map((x) => `${x.who} ${x.r.job}`), ['dana review', 'nir fix', 'dana review'])
   assert.match(w.requests[0]!.r.prompt, /never charge twice/)
-  assert.ok(w.notices.some((n) => n.startsWith('nir:') && /ready to merge/.test(n)))
+  assert.ok(w.notices.some((n) => n.startsWith('nir:') && /Ready to merge/.test(n)))
   assert.ok(s.notChecked.some((n) => /never opened: test\/pay\.test\.js/.test(n)))
 })
 
