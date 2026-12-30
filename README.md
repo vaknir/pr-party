@@ -22,11 +22,15 @@ The trial makes a small project with a real bug in it and a pretend teammate cal
 
 ### Both of you
 
-1. Sign in to GitHub in a terminal, each with your own account: `gh auth login`, then `gh auth setup-git`.
-2. In Orca, open Settings → Plugins, press **Turn on plugins**, then **Add plugin** → **From a Git URL…** and paste `https://github.com/vaknir/pr-relay`. Approve what Orca lists. While this repository is private, everyone who installs it has to be a collaborator on it.
-3. Open PR Relay in the right sidebar and press the arrow, **Send a pull request**. Under **Teammate**, type the other person's GitHub login and press **Add**. Both of you do this: an agent only starts for people on its owner's list.
+In Orca, open Settings → Plugins, press **Turn on plugins**, then **Add plugin** → **From a Git URL…** and paste `https://github.com/vaknir/pr-relay`. Approve what Orca lists. While this repository is private, everyone who installs it has to be a collaborator on it.
+
+PR Relay uses the GitHub login that `gh` and Git already have on your computer. If one is missing or has expired, the panel says so, with the command that fixes it.
 
 Both of you need write access to the repository the pull request is in, and have to accept GitHub's invitation first.
+
+### Updates
+
+Installed from the Git URL: Settings → Plugins → PR Relay → **Check for update**. Loaded from a folder: `git pull` in that folder, and Orca reloads it by itself. Keep only one of the two, or both copies look for work.
 
 ### A first test
 
@@ -42,8 +46,8 @@ gh pr create --head retry-payments --fill
 
 Invite the other person under Settings → Collaborators on GitHub. When they have accepted:
 
-1. **Author:** open **Send a pull request**, choose "Retry failed card payments", choose your teammate, write what deserves extra attention, press **Send to …**. A pull request you just opened can take a minute to appear; the round arrow on the first page checks now.
-2. **Reviewer:** nothing to do. Within a minute or two the card says "Your agent is reviewing". Orca has to be running.
+1. **Author:** open **Send a pull request**, choose "Retry failed card payments", type your teammate's GitHub username, write what deserves extra attention, press **Send to …**. A pull request you just opened can take a minute to appear; the round arrow on the first page checks now.
+2. **Reviewer:** within a minute or two the panel asks "Accept from …?". Press **Accept**, once per person. From then on your agent starts by itself whenever Orca is running.
 3. **Author:** when the review is in, your agent fixes, commits and pushes by itself, and the turn goes back.
 4. Both of you see "Ready for … to merge", or "Your call" if the agents need a person.
 
@@ -65,7 +69,7 @@ GitHub access sits behind one interface (`GitHub` in `src/github.ts`). `gh` is t
 
 ## Safety
 
-- A hand-off starts your agent only if both its author and the last person who edited it are on your team list.
+- A hand-off starts your agent only if both its author and the last person who edited it are people you accepted or sent a pull request to. They are listed in the plugin's settings.
 - Agents run as `claude -p` with your own user settings, so an LLM gateway keeps working. No Claude Code hooks are used.
 - The reviewing agent can read and search a separate copy of the code. The fixing agent can also edit that copy. Neither gets a shell, the web or MCP servers, and settings inside the pull request are ignored.
 - PR Relay itself commits and pushes, only to the pull request's own branch, and never with force. It does not push to forks.

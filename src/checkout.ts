@@ -29,10 +29,14 @@ export class GitCheckouts implements Checkouts {
 
   // Git hooks are off: a pull request can contain hook scripts, and a checkout would run them.
   private async git(cwd: string, ...args: string[]): Promise<string> {
-    const { stdout } = await run('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...this.credentials(), ...args], {
-      cwd, env: await this.env(), timeoutMs: 180_000
-    })
-    return stdout.trim()
+    try {
+      const { stdout } = await run('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...this.credentials(), ...args], {
+        cwd, env: await this.env(), timeoutMs: 180_000
+      })
+      return stdout.trim()
+    } catch (e) {
+      throw signInHelp(e, this.host) ?? e
+    }
   }
 
   /** Over HTTPS, Git signs in as the account `gh` uses, whatever else is saved on this computer. */
@@ -116,6 +120,17 @@ export class GitCheckouts implements Checkouts {
       throw e
     }
   }
+}
+
+/** Everyone is expected to be signed in already. When Git is not, say so, with the one command that helps. */
+export function signInHelp(e: unknown, host: string): Error | null {
+  if (!(e instanceof CommandError)) return null
+  const ssh = /([\w.-]+@[\w.-]+): Permission denied \(|Host key verification failed/.exec(e.stderr)
+  if (ssh) return new Error(`Git could not sign in with your SSH key. See why with: ssh -T ${ssh[1] ?? `git@${host || 'github.com'}`}`)
+  if (/could not read (Username|Password)|Authentication failed|Invalid username or (password|token)/i.test(e.stderr)) {
+    return new Error(`Git is signed out of GitHub. Run this in a terminal: gh auth login --hostname ${host || 'github.com'}`)
+  }
+  return null
 }
 
 /** The clone Orca already has for this repository, recognised by its remote. */

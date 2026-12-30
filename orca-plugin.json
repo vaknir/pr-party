@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "pr-relay",
   "name": "PR Relay",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Hand a pull request to a teammate's agent and always see whose turn it is.",
   "license": "MIT",
   "engines": { "orca": ">=1.4.291" },
@@ -28,7 +28,7 @@
       {
         "key": "team",
         "title": "Teammates",
-        "description": "GitHub logins, separated by commas. Only a hand-off from someone on this list can start your agent.",
+        "description": "GitHub usernames whose hand-offs may start your agent. People you send to or accept are added here; remove one to stop that.",
         "type": "string",
         "default": "",
         "placeholder": "dana, omer"

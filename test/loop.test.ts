@@ -19,7 +19,8 @@ async function world(scripts: { nir?: Script; dana?: Script }, over: Partial<Set
   const ref = await hub.create({ ...DEMO, author: 'nir' })
   const notices: string[] = []
   const requests: { who: string; r: RunRequest }[] = []
-  const side = async (login: 'nir' | 'dana', mate: string) => {
+  const teams: Record<string, string[]> = { nir: ['dana'], dana: ['nir'] }
+  const side = async (login: 'nir' | 'dana') => {
     let calls = 0
     const agent: Agent = (r, hooks) => {
       requests.push({ who: login, r })
@@ -32,15 +33,15 @@ async function world(scripts: { nir?: Script; dana?: Script }, over: Partial<Set
     return new Relay({
       github: hub.as(login), agent, env: async () => env, checkouts: new GitCheckouts(join(root, login), async () => env, async () => null),
       store: { get: async (k) => kept.get(k), set: async (k, v) => void kept.set(k, v) },
-      settings: async () => ({ team: [mate], autoStart: true, notifyStart: true, dailyRuns: 20, testCommand: '', model: '', ...over }),
+      settings: async () => ({ team: [...teams[login]!], autoStart: true, notifyStart: true, dailyRuns: 20, testCommand: '', model: '', ...over }), trust: async (l) => void teams[login]!.push(l),
       notify: (n) => notices.push(`${login}: ${n.title}`), changed: () => {}
     })
   }
-  const rebuild = async () => ({ nir: await side('nir', 'dana'), dana: await side('dana', 'nir') })
+  const rebuild = async () => ({ nir: await side('nir'), dana: await side('dana') })
   const { nir, dana } = await rebuild()
   const settle = async (rounds = 8) => { for (let i = 0; i < rounds; i++) for (const r of [nir, dana]) { await r.tick(); await r.idle() } }
   const state = () => parseComment(hub.find(ref).comments[0]!.body)!
-  return { hub, ref, rebuild, nir, dana, settle, state, notices, requests, key: `${ref.repo}#${ref.number}` }
+  return { teams, hub, ref, rebuild, nir, dana, settle, state, notices, requests, key: `${ref.repo}#${ref.number}` }
 }
 
 const finding = { severity: 'blocker', title: 'A retry can charge twice', detail: 'No key is sent.', file: 'src/pay.js', line: 9 }
@@ -208,4 +209,51 @@ test('a teammate GitHub refuses leaves nothing behind on the pull request', asyn
   const { nir } = await w.rebuild()
   await assert.rejects(nir.send(w.ref, 'dana', ''), /Invite them/)
   assert.equal(w.hub.find(w.ref).comments.length, 0)
+})
+
+test('two people who never set up a team: type a username, accept once, and the round runs', async () => {
+  const w = await world({
+    dana: (_r, n) => (n % 2 ? review([finding]) : review([], [{ id: 'r1-1', resolved: true, note: '' }])), nir: fixes
+  })
+  w.teams.nir = []
+  w.teams.dana = []
+  await w.nir.send(w.ref, 'dana', 'never charge twice')
+  assert.deepEqual(w.teams.nir, ['dana'])
+  await w.settle(3)
+  assert.equal(w.requests.length, 0)
+  const item = w.dana.snapshot().items[0]!
+  assert.equal(item.state, null)
+  assert.deepEqual([item.invite!.from, item.invite!.focus], ['nir', ['never charge twice']])
+  assert.equal(w.notices.filter((n) => n === 'dana: Accept from nir?').length, 1)
+  assert.throws(() => w.dana.start(w.key), /not your turn/)
+  await w.dana.accept(w.key)
+  await w.settle()
+  assert.deepEqual(w.teams.dana, ['nir'])
+  assert.equal(w.dana.snapshot().items[0]!.invite, null)
+  assert.equal(w.state().turn, 'done')
+})
+
+test('a declined request stays away until it is sent again', async () => {
+  const w = await world({ dana: () => review([]) })
+  w.teams.dana = []
+  await w.nir.send(w.ref, 'dana', '')
+  await w.settle(1)
+  w.dana.decline(w.key)
+  await w.settle(2)
+  assert.equal(w.dana.snapshot().items.length, 0)
+  await w.nir.send(w.ref, 'dana', 'please')
+  await w.settle(1)
+  assert.equal(w.dana.snapshot().items[0]!.invite!.from, 'nir')
+  assert.equal(w.requests.length, 0)
+})
+
+test('a stranger cannot ask in somebody else\u2019s name, or without a review request', async () => {
+  for (const edit of ['author', 'requested'] as const) {
+    const w = await world({ dana: () => review([]) })
+    w.teams.dana = []
+    await w.nir.send(w.ref, 'dana', '')
+    await w.hub.change(w.ref, (p) => { if (edit === 'author') p.comments[0]!.author = 'mallory'; else p.requested = [] })
+    await w.settle(2)
+    assert.equal(w.dana.snapshot().items.length, 0)
+  }
 })

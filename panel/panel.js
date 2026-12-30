@@ -1,6 +1,6 @@
 // Draws what the worker knows. Everything from a pull request is set as text, never as HTML.
 const orca = window.orca
-const ui = { view: null, page: 'list', key: null, data: null, draft: {}, seen: Date.now(), busy: false }
+const ui = { people: {}, view: null, page: 'list', key: null, data: null, draft: {}, seen: Date.now(), busy: false }
 try { Object.assign(ui, JSON.parse(sessionStorage.getItem('ui') ?? '{}')) } catch { /* a fresh start */ }
 
 // --- a very small renderer: builds elements, then moves the changes into the page, so inputs
@@ -64,6 +64,7 @@ const lastStep = (i) => i.run?.activity.at(-1)
 const stepText = (a) => ({ read: `Reading ${a.text}`, search: `Searching ${a.text}`, edit: `Editing ${a.text}`, you: `You asked: ${a.text}` })[a.kind] ?? a.text
 
 function groupOf(i) {
+  if (i.invite) return 'you'
   if (i.hold || asksMe(i)) return 'you'
   if (live(i) || i.state.working) return 'working'
   if (i.state.turn === 'done') return 'done'
@@ -71,6 +72,7 @@ function groupOf(i) {
 }
 function headline(i) {
   const s = i.state
+  if (i.invite) return `Accept from ${i.invite.from}?`
   if (i.hold) return i.hold.kind === 'login' ? 'Claude Code needs you to sign in' : i.hold.kind === 'stopped' ? 'You stopped your agent' : i.hold.kind === 'error' ? 'Your agent could not finish' : 'Your turn to start'
   if (s.turn === 'done') return s.reviewedSha && i.headSha !== s.reviewedSha ? 'New commits since the review' : `Ready for ${same(s.author, me()) ? 'you' : cap(s.author)} to merge`
   if (s.turn === 'person') return asksMe(i) ? 'Your call' : `Waiting for ${cap(s.ask.who)} to decide`
@@ -84,7 +86,7 @@ const holder = (s) => (s.turn === 'reviewer' ? s.reviewer : s.turn === 'author' 
 // --- parts
 const initials = (login) => login.charAt(0).toUpperCase()
 function track(i, big) {
-  const s = i.state
+  const s = i.state ?? { author: i.author, reviewer: me(), turn: 'reviewer' }
   const at = holder(s)
   const right = at && same(at, s.reviewer)
   const cls = ['track', big && 'big', right && 'at-right', (live(i) || s.working) && 'working', s.turn === 'done' && 'finished'].filter(Boolean).join(' ')
@@ -97,11 +99,11 @@ function card(i) {
   const step = live(i) && lastStep(i)
   return h('button', { class: 'card', type: 'button', 'data-id': i.key, onclick: () => go('one', i.key) },
     h('h3', {}, i.title), h('span', { class: 'mono soft' }, i.key), track(i),
-    h('div', { class: 'status' }, h('span', {}, step && step.kind !== 'say' ? stepText(step) : headline(i)), h('time', { class: 'soft' }, ago(Date.parse(i.state.updatedAt)))))
+    h('div', { class: 'status' }, h('span', {}, step && step.kind !== 'say' ? stepText(step) : headline(i)), h('time', { class: 'soft' }, ago(Date.parse(i.state?.updatedAt ?? i.invite.sentAt)))))
 }
 
 function listPage(d) {
-  const items = d.items.filter((i) => i.state && i.pullState === 'open')
+  const items = d.items.filter((i) => (i.state || i.invite) && i.pullState === 'open')
   const groups = [['you', 'Needs you'], ['working', 'Agents working'], ['waiting', 'Waiting'], ['done', 'Ready to merge']]
   if (!items.length) return emptyPage(d)
   return h('main', { class: 'page', 'data-id': `list-${ui.view}` }, groups.map(([id, title]) => {
@@ -153,8 +155,21 @@ function decision(i) {
   ]
 }
 
+function invitePage(i) {
+  const from = i.invite.from
+  return h('main', { class: 'page', 'data-id': `invite-${i.key}` },
+    h('div', { class: 'head' }, h('h2', {}, i.title)),
+    h('section', { class: 'stage you' }, track(i, true),
+      h('div', { class: 'names' }, h('div', {}, h('b', {}, from), h('div', { class: 'soft' }, 'author')), h('div', {}, h('b', {}, 'You'), h('div', { class: 'soft' }, 'reviewer'))),
+      h('p', { class: 'say' }, `Accept from ${from}?`),
+      h('p', {}, `${from} wants your agent to review this. If you accept, their hand-offs start your agent from now on. You can undo that in the plugin\u2019s settings.`),
+      h('div', { class: 'row' }, button(`Accept ${from}`, () => act('accept', { key: i.key }), 'go'), button('Not now', () => act('decline', { key: i.key }).then((ok) => ok && go('list'))))),
+    i.invite.focus.length > 0 && h('section', { class: 'part focus' }, h('h3', {}, 'They ask to focus on'), h('ul', {}, i.invite.focus.map((t) => h('li', {}, t)))))
+}
+
 function onePage(d) {
   const i = d.items.find((x) => x.key === ui.key)
+  if (i?.invite) return invitePage(i)
   if (!i?.state) return h('main', { class: 'page' }, h('div', { class: 'empty' }, h('h2', {}, 'This pull request has left the relay'), h('p', {}, 'It was merged, closed, or its status comment was removed.'), button('Back to the list', () => go('list'))))
   const s = i.state
   const mine = same(s.author, me())
@@ -189,28 +204,38 @@ function finding(f) {
     h('div', { class: 'body' }, h('p', {}, f.detail), f.reply && h('p', { class: 'reply' }, f.reply)))
 }
 
+function suggest(repo) {
+  if (repo in ui.people) return
+  ui.people[repo] = undefined // asked; the earlier teammates show until the answer is there
+  orca.plugin.request('people', { view: ui.view, repo }, { timeoutMs: 60000 }).then((p) => { ui.people[repo] = p; draw() }).catch(() => {})
+}
 function sendPage(d) {
   const mine = d.items.filter((i) => same(i.author, me()) && i.pullState === 'open' && (!i.state || i.state.turn === 'done'))
-  const team = d.settings.team.filter((t) => !same(t, me()))
   if (!mine.some((i) => i.key === ui.draft.pr)) ui.draft.pr = mine[0]?.key
-  if (!team.includes(ui.draft.to)) ui.draft.to = team[0]
+  const repo = mine.find((i) => i.key === ui.draft.pr)?.repo
+  if (repo) suggest(repo)
+  const people = (ui.people[repo] ?? d.settings.team).filter((t) => !same(t, me()))
+  ui.draft.to ??= d.settings.team.find((t) => !same(t, me()))
+  const typed = (ui.draft.to ?? '').trim().replace(/^@/, '')
+  const picked = people.find((t) => same(t, typed))
+  const shown = (picked || !typed ? people : people.filter((t) => t.toLowerCase().includes(typed.toLowerCase()))).slice(0, 6)
   const set = (k, v) => () => { ui.draft[k] = v; draw() }
   const send = async () => {
     const pr = mine.find((i) => i.key === ui.draft.pr)
-    if (await act('send', { repo: pr.repo, number: pr.number, reviewer: ui.draft.to, focus: ui.draft.focus ?? '' })) { ui.draft.focus = ''; go('one', pr.key) }
+    if (await act('send', { repo: pr.repo, number: pr.number, reviewer: picked ?? typed, focus: ui.draft.focus ?? '' })) { ui.draft.focus = ''; go('one', pr.key) }
   }
   return h('main', { class: 'page', 'data-id': 'send' },
     h('div', { class: 'field', style: 'margin-top:4px' }, h('div', { class: 'label' }, 'Pull request'),
       mine.length ? h('div', { class: 'pick' }, mine.map((i) => h('button', { type: 'button', 'aria-pressed': String(i.key === ui.draft.pr), onclick: set('pr', i.key) }, h('b', {}, i.title), h('span', { class: 'mono soft' }, i.key))))
         : h('p', { class: 'soft' }, d.trouble ? 'PR Relay could not read your pull requests from GitHub.' : 'You have no open pull request that is free to send.')),
-    h('div', { class: 'field' }, h('div', { class: 'label' }, 'Teammate'),
-      team.length > 0 && h('div', { class: 'chips' }, team.map((t) => h('button', { type: 'button', 'aria-pressed': String(t === ui.draft.to), onclick: set('to', t) }, h('span', { class: 'who' }, initials(t)), cap(t)))),
-      ui.view === 'real' && h('form', { class: 'ask', style: team.length ? '' : 'margin-top:0', onsubmit: (e) => { e.preventDefault(); const el = e.target.querySelector('input'); const v = el.value.trim(); if (v) act('team', { team: [...team, v].join(', ') }).then((ok) => { if (ok) { el.value = ''; ui.draft.to = v; refresh() } }) } },
-        h('input', { 'aria-label': 'GitHub login of a teammate', placeholder: 'GitHub login of a teammate' }), h('button', { class: 'btn small', type: 'submit' }, 'Add')),
-      ui.view === 'real' && h('p', { class: 'hint' }, 'They need PR Relay too, with your login on their list. Only people on your list can start your agent.')),
+    h('div', { class: 'field' }, h('label', { for: 'to' }, 'Send to'),
+      h('div', { class: 'ask handle' }, h('span', { class: 'soft', 'aria-hidden': 'true' }, '@'),
+        h('input', { id: 'to', placeholder: 'GitHub username', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', maxlength: 100, oninput: (e) => { ui.draft.to = e.target.value; draw() } })),
+      shown.length > 0 && h('div', { class: 'chips' }, shown.map((t) => h('button', { type: 'button', 'data-id': t, 'aria-pressed': String(same(t, typed)), onclick: () => { ui.draft.to = t; document.getElementById('to').value = t; draw() } }, h('span', { class: 'who' }, initials(t)), t))),
+      ui.view === 'real' && h('p', { class: 'hint' }, 'They are asked for a review on GitHub. With PR Relay, their agent starts once they accept you. Their answers can start yours.')),
     h('div', { class: 'field' }, h('label', { for: 'focus' }, 'Pay extra attention to'),
       h('textarea', { id: 'focus', rows: 3, maxlength: 600, placeholder: 'For example: a customer must never be charged twice', oninput: (e) => { ui.draft.focus = e.target.value } })),
-    h('div', { class: 'field' }, button(ui.busy === 'send' ? 'Sending…' : `Send${ui.draft.to ? ` to ${cap(ui.draft.to)}` : ''}`, send, 'go', { disabled: !mine.length || !team.length || ui.busy === 'send' })))
+    h('div', { class: 'field' }, button(ui.busy === 'send' ? 'Sending…' : `Send${typed ? ` to ${picked ?? typed}` : ''}`, send, 'go', { disabled: !mine.length || !typed || ui.busy === 'send' })))
 }
 
 const newsPage = (d) => h('main', { class: 'page', 'data-id': 'news' }, d.notices.length
@@ -239,11 +264,13 @@ function draw() {
   morph(app, next)
   const focus = document.getElementById('focus')
   if (focus && focus.value === '' && ui.draft.focus) focus.value = ui.draft.focus
+  const to = document.getElementById('to')
+  if (to && to !== document.activeElement && to.value !== (ui.draft.to ?? '')) to.value = ui.draft.to ?? ''
 }
 
 // --- talking to the worker
 function go(page, key = null) { ui.page = page; ui.key = key; draw(); scrollTo(0, 0) }
-function view(v) { document.getElementById('toasts').replaceChildren(); ui.view = v; ui.page = 'list'; ui.data = null; return refresh() }
+function view(v) { document.getElementById('toasts').replaceChildren(); ui.view = v; ui.page = 'list'; ui.data = null; ui.draft.to = ui.draft.pr = undefined; return refresh() }
 async function act(name, input = {}, wantValue = false) {
   ui.busy = name
   draw()

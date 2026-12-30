@@ -109,6 +109,7 @@ export class LocalGitHub {
         p.reviews.push({ by: login, ...r })
         p.requested = p.requested.filter((x) => !sameLogin(x, login))
       }),
+      people: async () => [],
       requestReview: (ref, who) => this.change(ref, (p) => { p.requested = [...new Set([...p.requested, who])] })
     }
   }

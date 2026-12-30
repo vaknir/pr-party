@@ -49,6 +49,9 @@ export type Item = {
   forced: boolean
   pendingFocus: string[]
   run: RunInfo | null
+  /** A hand-off to me from somebody I have not accepted yet. Nothing in it is acted on. */
+  invite?: { from: string; focus: string[]; sentAt: string } | null
+  declined?: string
 }
 export type Notice = { id: string; at: number; key: string; tone: 'start' | 'done' | 'you' | 'trouble' | 'info'; title: string; body: string }
 export type Snapshot = {
@@ -70,6 +73,8 @@ export type RelayDeps = {
   agent: Agent
   store: Store
   settings(): Promise<Settings>
+  /** Adds a login to the people whose hand-offs may start this person's agent. */
+  trust(login: string): Promise<void>
   env(): Promise<Env>
   notify(n: Notice): void
   changed(): void
@@ -125,7 +130,7 @@ export class Relay {
 
   snapshot(): Snapshot {
     return structuredClone({
-      me: this.login, items: [...this.items.values()].filter((i) => i.state || this.isMine(i)), notices: this.notices,
+      me: this.login, items: [...this.items.values()].filter((i) => i.state || i.invite || this.isMine(i)), notices: this.notices,
       trouble: this.trouble, checkedAt: this.checkedAt, runsToday: this.day.date === this.today() ? this.day.runs : 0, settings: this.settings
     })
   }
@@ -199,18 +204,29 @@ export class Relay {
     // GitHub can answer with an older copy of a comment we just changed.
     const known = item.state && item.commentId !== null ? item.state : null
     let best: { id: number; author: string; state: RelayState } | null = null
+    let invite: Item['invite'] = null
     for (const c of await this.d.github.relayComments(pull)) {
-      const state = this.trusted(c.author) ? parseComment(c.body) : null
+      const state = parseComment(c.body)
       if (!state || !sameLogin(state.author, pull.author)) continue
+      if (!this.trusted(c.author)) {
+        // Only the author themselves can ask, and only with a review request GitHub let them make.
+        const asks = sameLogin(c.author, pull.author) && this.isMe(state.reviewer) && state.turn === 'reviewer' && pull.requested.some((r) => this.isMe(r))
+        if (asks && item.declined !== state.updatedAt) invite = { from: c.author, focus: state.focus.map((f) => f.text), sentAt: state.updatedAt }
+        continue
+      }
       if (!best || state.updatedAt >= best.state.updatedAt) best = { id: c.id, author: c.author, state }
     }
     // An agent started while we were reading: its run owns the state now.
     if (this.running.has(key)) return item
+    if (best) invite = null
+    const asked = item.invite?.sentAt
+    item.invite = invite
     if (best && known && best.state.updatedAt < known.updatedAt) return item
     item.state = best?.state ?? null
     item.commentId = best?.id ?? null
     item.commentAuthor = best?.author ?? ''
     this.items.set(key, item)
+    if (invite && invite.sentAt !== asked) this.tell('you', item, `Accept from ${invite.from}?`, `They want your agent to review: ${item.title}`)
     this.announce(item, before)
     return item
   }
@@ -471,7 +487,8 @@ export class Relay {
   async send(ref: PullRef, reviewer: string, focus: string): Promise<void> {
     this.settings = await this.d.settings()
     this.login ??= await this.d.github.me()
-    if (!LOGIN.test(reviewer) || this.isMe(reviewer) || !this.trusted(reviewer)) throw new Error('Choose one of your teammates')
+    if (!LOGIN.test(reviewer)) throw new Error('Type the GitHub username of a teammate')
+    if (this.isMe(reviewer)) throw new Error('Choose somebody else: this is your own username')
     const i = await this.refresh(ref)
     if (!this.isMe(i.author)) throw new Error('You can only send your own pull requests')
     if (i.pullState !== 'open') throw new Error('This pull request is not open any more')
@@ -485,8 +502,35 @@ export class Relay {
       if (!/collaborator|422|Not Found/i.test(errorText(e))) throw e
       throw new Error(`GitHub does not accept ${reviewer} as a reviewer here. Invite them to the repository, and have them accept the invitation.`)
     }
+    // Sending to somebody means their agent's answer may start mine.
+    if (!this.trusted(reviewer)) await this.accepted(reviewer)
     await this.save(i, state)
     this.tell('info', i, `Sent to ${reviewer}`, i.title)
+  }
+
+  private async accepted(login: string): Promise<void> {
+    await this.d.trust(login)
+    this.settings = await this.d.settings()
+    if (!this.trusted(login)) throw new Error(`${login} could not be added to your teammates`)
+  }
+  async accept(key: string): Promise<void> {
+    const i = this.item(key)
+    if (!i.invite) throw new Error('This request is not waiting any more')
+    await this.accepted(i.invite.from)
+    this.consider(await this.refresh(i))
+    this.touch()
+  }
+  decline(key: string): void {
+    const i = this.item(key)
+    i.declined = i.invite?.sentAt
+    i.invite = null
+    this.touch()
+  }
+  /** Who to suggest while typing a username: earlier teammates first, then people with access. */
+  async people(repo: string): Promise<string[]> {
+    const access = await this.d.github.people(repo).catch(() => [])
+    const all = [...this.settings.team, ...access].filter((l) => LOGIN.test(l) && !this.isMe(l))
+    return all.filter((l, n) => all.findIndex((x) => sameLogin(x, l)) === n)
   }
 
   private item(key: string): Item {

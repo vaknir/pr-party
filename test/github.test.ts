@@ -30,7 +30,7 @@ test('odd repository names never reach the command', async () => {
 })
 test('a missing sign-in is said in plain words', async () => {
   const f = await fakeGh('To get started with GitHub CLI, please run:  gh auth login', 4)
-  await assert.rejects(f.gh.me(), /Sign in to GitHub first/)
+  await assert.rejects(f.gh.me(), /signed out of GitHub.*gh auth login --hostname git.corp.example/)
 })
 test('line comments only land on lines the diff shows', () => {
   const lines = commentableLines('diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n one\n---- old\n+++ new\n three\ndiff --git a/y b/y\ndeleted file mode 100644\n--- a/y\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n')

@@ -72,8 +72,9 @@ export function whoseTurn(s: RelayState): string {
 function headline(s: RelayState): string {
   if (s.turn === 'done') return `**Done.** ${plain(s.reviewer)}'s agent has nothing left to raise. A person merges.`
   if (s.turn === 'person') return `**Needs a person: ${plain(whoseTurn(s))}.** ${plain(s.ask?.why ?? '')}`
+  // A checked login, so a real mention: GitHub tells a teammate who does not have PR Relay too.
+  if (!s.working) return `**Your turn: @${whoseTurn(s)}**`
   const who = plain(whoseTurn(s))
-  if (!s.working) return `**Your turn: ${who}**`
   return s.turn === 'reviewer' ? `**${who}'s agent is reviewing**` : `**${who}'s agent is fixing**`
 }
 
@@ -85,6 +86,7 @@ export function renderComment(s: RelayState): string {
     if (items.length) lines.push('', `**${title}**`, ...items.map((i) => `- ${plain(i, 240)}`))
   }
   list('Focus', s.focus.map((f) => `${f.text} (${f.by})`))
+  if (s.turn === 'reviewer' && s.round === 1 && !s.working) lines.push('', `${plain(s.author)} sent this for review. Without PR Relay, review it as you always do.`)
   if (s.findings.length) {
     lines.push('', '**Findings**')
     for (const f of s.findings) {

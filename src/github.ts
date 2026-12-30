@@ -36,6 +36,8 @@ export interface GitHub {
   /** Always a plain comment review: an agent never approves in a person's name. */
   review(ref: PullRef, input: { sha: string; body: string; comments: LineComment[] }): Promise<void>
   requestReview(ref: PullRef, login: string): Promise<void>
+  /** Logins to suggest as reviewers. Only a convenience: empty when GitHub will not say. */
+  people(repo: string): Promise<string[]>
 }
 
 export const refKey = (r: PullRef): string => `${r.repo}#${r.number}`
@@ -69,8 +71,8 @@ export class GhCli implements GitHub {
       return out.stdout
     } catch (e) {
       const said = e instanceof CommandError ? e.stderr : ''
-      if (/gh auth login|HTTP 401|Bad credentials/i.test(said)) throw new Error('Sign in to GitHub first: run `gh auth login` in a terminal.')
-      if (/was not found on this computer/.test(String(e))) throw new Error('PR Relay reads GitHub with the `gh` program. Install it from cli.github.com, then run `gh auth login`.')
+      if (/gh auth login|HTTP 401|Bad credentials/i.test(said)) throw new Error(`You are signed out of GitHub. Run this in a terminal: gh auth login --hostname ${await this.host()}`)
+      if (/was not found on this computer/.test(String(e))) throw new Error('PR Relay reads GitHub with the `gh` program. Install it from cli.github.com, then run: gh auth login')
       throw e
     }
   }
@@ -147,6 +149,10 @@ export class GhCli implements GitHub {
   async requestReview(ref: PullRef, login: string): Promise<void> {
     assertRef(ref)
     await this.json(`repos/${ref.repo}/pulls/${ref.number}/requested_reviewers`, { method: 'POST', body: { reviewers: [login] } })
+  }
+  async people(repo: string): Promise<string[]> {
+    assertRef({ repo, number: 1 })
+    return (await this.json(`repos/${repo}/assignees?per_page=100`) as Json[]).filter((u) => u.type !== 'Bot').map((u) => String(u.login))
   }
 }
 

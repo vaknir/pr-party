@@ -8,7 +8,7 @@ import { GitCheckouts, matchClone } from './checkout.ts'
 import { DEMO, LocalGitHub } from './demo.ts'
 import { loginShellEnv, type Env } from './exec.ts'
 import { GhCli, type Pull } from './github.ts'
-import { LOGIN } from './state.ts'
+import { LOGIN, sameLogin } from './state.ts'
 import { Relay, type Notice, type Settings, type Snapshot } from './relay.ts'
 
 const POLL_MS = 60_000
@@ -31,6 +31,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       autoStart: s.autoStart !== false, notifyStart: s.notifyStart !== false, dailyRuns: Number(s.dailyRuns) || 20,
       testCommand: String(s.testCommand ?? ''), model: String(s.model ?? '')
     }
+  }
+  const trust = async (login: string) => {
+    if ((await settings()).team.some((t) => sameLogin(t, login))) return
+    const team = [...(await settings()).team, login].join(', ')
+    if (team.length > 500) throw new Error('Your list of teammates is full. Remove somebody in the plugin\u2019s settings.')
+    await orca.host.call('settings.set', { key: 'team', value: team })
   }
   const store = (prefix: string) => ({
     get: (key: string) => orca.storage.get(prefix + key),
@@ -60,7 +66,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   const real = new Relay({
     github: new GhCli(env, async () => String((await raw()).githubHost || 'github.com')),
-    checkouts: new GitCheckouts(root, env, findClone), agent: claudeAgent, store: store(''), settings, env, notify: notify('real'), changed
+    checkouts: new GitCheckouts(root, env, findClone), agent: claudeAgent, store: store(''), settings, trust, env, notify: notify('real'), changed
   })
   await real.load()
   relays = [real]
@@ -75,7 +81,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const side = async (view: 'you' | 'dana', mate: string) => {
       const r = new Relay({
         github: world.as(view === 'you' ? person : view), checkouts: new GitCheckouts(join(demoDir, view), env, async () => null), agent: claudeAgent, store: store(`demo.${view}.`),
-        settings: async () => ({ ...(await settings()), team: [mate], autoStart: true, testCommand: 'npm test' }), env, notify: notify(view), changed
+        settings: async () => ({ ...(await settings()), team: [mate], autoStart: true, testCommand: 'npm test' }), env,
+        trust: async () => { throw new Error('The trial has only one teammate, Dana') }, notify: notify(view), changed
       })
       await r.load()
       await r.tick()
@@ -137,10 +144,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return r.decide(s(i.key), i.choice, s(i.note))
   })
   handle('clear-notices', (_i, r) => r.clearNotices())
-  handle('team', async (i) => {
-    await orca.host.call('settings.set', { key: 'team', value: s(i.team).slice(0, 500) })
-    void real.tick()
-  })
+  handle('people', (i, r) => r.people(s(i.repo)))
+  handle('accept', (i, r) => r.accept(s(i.key)))
+  handle('decline', (i, r) => r.decline(s(i.key)))
   handle('demo', async (i) => {
     await endDemo()
     await orca.storage.set('demo.on', i.on === true)
@@ -184,7 +190,8 @@ const quote = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`
 export function summarize(snap: Snapshot): { text: string; tone: 'neutral' | 'accent' | 'success' | 'warning'; tooltip: string } {
   const live = snap.items.filter((i) => i.state && i.pullState === 'open')
   const me = snap.me ?? ''
-  const needs = live.filter((i) => i.hold || (i.state!.turn === 'person' && i.state!.ask?.who.toLowerCase() === me.toLowerCase()))
+  const asked = snap.items.filter((i) => i.invite && i.pullState === 'open')
+  const needs = [...asked, ...live.filter((i) => i.hold || (i.state!.turn === 'person' && i.state!.ask?.who.toLowerCase() === me.toLowerCase()))]
   const working = live.filter((i) => i.run && !i.run.endedAt)
   const ready = live.filter((i) => i.state!.turn === 'done')
   if (needs.length) return { text: `Relay: ${needs.length} need${needs.length === 1 ? 's' : ''} you`, tone: 'warning', tooltip: needs.map((i) => i.key).join(', ') }
