@@ -72,8 +72,8 @@ export class GitCheckouts implements Checkouts {
     const git = (...args: string[]) => this.git(clone, ...args)
     const bases = [...new Set(all.map((p) => p.baseRef))].filter((b) => /^[\w][\w./-]*$/.test(b))
     const remote = await this.remote(clone, pull)
-    await git('fetch', '--no-tags', remote, ...bases.map((b) => `+refs/heads/${b}:refs/pr-relay/heads/${b}`), ...all.map((p) => `+refs/pull/${p.number}/head:refs/pr-relay/${p.number}`))
-    return { git, at: new Map(await Promise.all(bases.map(async (b) => [b, await git('rev-parse', `refs/pr-relay/heads/${b}`)] as const))) }
+    await git('fetch', '--no-tags', remote, ...bases.map((b) => `+refs/heads/${b}:refs/pr-party/heads/${b}`), ...all.map((p) => `+refs/pull/${p.number}/head:refs/pr-party/${p.number}`))
+    return { git, at: new Map(await Promise.all(bases.map(async (b) => [b, await git('rev-parse', `refs/pr-party/heads/${b}`)] as const))) }
   }
   private async clone(pull: Pull): Promise<string> {
     this.host = !(await this.viaGh()) ? '' : /^https:\/\/([\w.-]+(?::\d+)?)\//.exec(pull.cloneUrl)?.[1] ?? ''
@@ -94,8 +94,8 @@ export class GitCheckouts implements Checkouts {
     let headSha = ''
     // Right after a push GitHub can still serve the older commit; reviewing that would be wrong.
     for (let attempt = 0; ; attempt++) {
-      await this.git(clone, 'fetch', '--no-tags', remote, `+refs/pull/${pull.number}/head:refs/pr-relay/${pull.number}`)
-      headSha = await this.git(clone, 'rev-parse', `refs/pr-relay/${pull.number}`)
+      await this.git(clone, 'fetch', '--no-tags', remote, `+refs/pull/${pull.number}/head:refs/pr-party/${pull.number}`)
+      headSha = await this.git(clone, 'rev-parse', `refs/pr-party/${pull.number}`)
       if (headSha === pull.headSha || (await this.git(clone, 'merge-base', '--is-ancestor', pull.headSha, headSha).then(() => true, () => false))) break
       if (attempt === 4) throw new Error('GitHub does not serve the newest commit yet. Try again in a minute.')
       await new Promise((done) => setTimeout(done, 2000))
@@ -112,15 +112,15 @@ export class GitCheckouts implements Checkouts {
   }
 
   private async fetchBase(clone: string, pull: Pull): Promise<string> {
-    const ref = `refs/pr-relay/base-${pull.number}`
+    const ref = `refs/pr-party/base-${pull.number}`
     await this.git(clone, 'fetch', '--no-tags', await this.remote(clone, pull), `+refs/heads/${pull.baseRef}:${ref}`)
     return ref
   }
   async conflicts(pull: Pull): Promise<string[] | null> {
     const clone = await this.clone(pull)
     const base = await this.fetchBase(clone, pull)
-    await this.git(clone, 'fetch', '--no-tags', await this.remote(clone, pull), `+refs/pull/${pull.number}/head:refs/pr-relay/${pull.number}`)
-    return trialMerge((...args) => this.git(clone, ...args), base, `refs/pr-relay/${pull.number}`)
+    await this.git(clone, 'fetch', '--no-tags', await this.remote(clone, pull), `+refs/pull/${pull.number}/head:refs/pr-party/${pull.number}`)
+    return trialMerge((...args) => this.git(clone, ...args), base, `refs/pr-party/${pull.number}`)
   }
   async startMerge(pull: Pull, dir: string): Promise<string[]> {
     const base = await this.fetchBase(dir, pull)
@@ -143,8 +143,8 @@ export class GitCheckouts implements Checkouts {
   async baseFile(pull: Pull, path: string): Promise<string | null> {
     const clone = await this.clone(pull)
     try {
-      await this.git(clone, 'fetch', '--no-tags', await this.remote(clone, pull), `+refs/heads/${pull.baseRef}:refs/pr-relay/base-${pull.number}`)
-      return await this.git(clone, 'show', `refs/pr-relay/base-${pull.number}:${path}`)
+      await this.git(clone, 'fetch', '--no-tags', await this.remote(clone, pull), `+refs/heads/${pull.baseRef}:refs/pr-party/base-${pull.number}`)
+      return await this.git(clone, 'show', `refs/pr-party/base-${pull.number}:${path}`)
     } catch (e) {
       if (e instanceof CommandError && /does not exist|exists on disk, but not in/.test(e.stderr)) return null
       throw e
@@ -163,7 +163,7 @@ export class GitCheckouts implements Checkouts {
   }
 
   async diff(pull: Pull, dir: string): Promise<string> {
-    const base = `refs/pr-relay/base-${pull.number}`
+    const base = `refs/pr-party/base-${pull.number}`
     await this.git(dir, 'fetch', '--no-tags', await this.remote(dir, pull), `+refs/heads/${pull.baseRef}:${base}`)
     return this.git(dir, 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', `${base}...HEAD`)
   }

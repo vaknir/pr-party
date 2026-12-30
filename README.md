@@ -1,12 +1,12 @@
-# PR Relay
+# PR Party
 
 Hand a pull request to a teammate's agent, and always see whose turn it is.
 
-PR Relay is a plugin for [Orca](https://github.com/stablyai/orca). You send a pull request to a teammate. Their Claude Code reviews it, yours fixes what it found, theirs looks again. Both of you see the same thing in Orca: who acts next, what the agent is doing, what was checked and what was not. After three rounds, or when the two agents disagree, a person decides. A person always merges.
+PR Party is a free, open source plugin for [Orca](https://github.com/stablyai/orca). You send a pull request to a teammate. Their Claude Code reviews it, yours fixes what it found, theirs looks again. Both of you see the same thing in Orca: who acts next, what the agent is doing, what was checked and what was not. After three rounds, or when the two agents disagree, a person decides. A person always merges.
 
-![The panel in Orca](images/panel.png)
+![Orca with the PR Party panel: a pull request ready to merge](images/panel.png)
 
-![Sending, reviewing, a decision, and done](images/states.png)
+![Sending a pull request, the review, and the fix](images/round.png)
 
 > Early version. See [What has been tried](#what-has-been-tried).
 
@@ -14,7 +14,7 @@ PR Relay is a plugin for [Orca](https://github.com/stablyai/orca). You send a pu
 
 1. Clone this repository.
 2. In Orca, turn on plugins under Settings → Plugins, then run `orca plugin dev load <folder>`. Orca lists what the plugin may do and prints the command that approves it.
-3. Open PR Relay in the right sidebar and press **Start the trial**.
+3. Open PR Party in the right sidebar and press **Start the trial**.
 
 The trial makes a small project with a real bug in it and two pretend teammates, Dana and Omer. All sides use your own Claude Code, about three short runs, or five with both reviewers. Nothing goes to GitHub.
 
@@ -22,24 +22,28 @@ The trial makes a small project with a real bug in it and two pretend teammates,
 
 ### Both of you
 
-In Orca, open Settings → Plugins, press **Turn on plugins**, then **Add plugin** → **From a Git URL…** and paste `https://github.com/vaknir/pr-relay#main`. Approve what Orca lists.
+In Orca, open Settings → Plugins, press **Turn on plugins**, then **Add plugin** → **From a Git URL…** and paste `https://github.com/vaknir/pr-party#main`. Approve what Orca lists. If PR Party is in Orca's plugin browser, you can install it from there instead.
 
-PR Relay uses the GitHub login that `gh` and Git already have on your computer. If one is missing or has expired, the panel says so, with the command that fixes it.
+PR Party uses the GitHub login that `gh` and Git already have on your computer. If one is missing or has expired, the panel says so, with the command that fixes it.
 
 Both of you need write access to the repository the pull request is in, and have to accept GitHub's invitation first.
 
 ### Updates
 
-Installed from the Git URL ending in `#main`: Settings → Plugins → PR Relay → **Check for update**. Without `#main`, Orca stays on the version it first installed; add the plugin again with it. Loaded from a folder: `git pull` in that folder, and Orca reloads it by itself. Keep only one of the two, or both copies look for work.
+Installed from the Git URL ending in `#main`: Settings → Plugins → PR Party → **Check for update**. Without `#main`, Orca stays on the version it first installed; add the plugin again with it. Loaded from a folder: `git pull` in that folder, and Orca reloads it by itself. Keep only one of the two, or both copies look for work.
+
+### Coming from PR Relay
+
+PR Party was called PR Relay until version 0.8. Orca treats the new name as a new plugin: remove PR Relay, then install PR Party. Your settings start fresh, so choose the GitHub host or MCP server again, and accept each teammate once more. Pull requests you already sent continue, also with a teammate who still has PR Relay 0.5 or later. Do not keep both installed, or both start agents. The folder `.pr-relay` in your home folder can be deleted.
 
 ### A first test
 
-One of you makes a small private repository with the trial's bug in it, from a clone of PR Relay (needs Node 22.18 or later):
+One of you makes a small private repository with the trial's bug in it, from a clone of PR Party (needs Node 22.18 or later):
 
 ```sh
-node dev/test-repo.mjs ~/relay-test
-cd ~/relay-test
-gh repo create relay-test --private --source . --push
+node dev/test-repo.mjs ~/party-test
+cd ~/party-test
+gh repo create party-test --private --source . --push
 git push -u origin retry-payments
 gh pr create --head retry-payments --fill
 ```
@@ -53,7 +57,7 @@ Invite the other person under Settings → Collaborators on GitHub. When they ha
 
 ### "No open pull requests found"
 
-The page says which account and which GitHub it looked at. If that is not where your pull request is, press **Change GitHub**. PR Relay also lists pull requests assigned to you, and those Copilot opened for you.
+The page says which account and which GitHub it looked at. If that is not where your pull request is, press **Change GitHub**. PR Party also lists pull requests assigned to you, and those Copilot opened for you.
 
 A pull request can still be missing: GitHub's search lags behind by a minute or so, a login may not reach every organization, and another agent's account may have opened it. Paste its link under **Pull request** and press **Add**. If you send one that somebody else opened, your agent pushes its fixes to that branch.
 
@@ -65,13 +69,13 @@ Under **Reviewers** on a pull request you sent:
 - **Add** brings in another reviewer, up to five. All agents review at the same time. Your agent waits for everybody, then fixes everything in one go. The pull request is done when nobody has anything left.
 - **Remove** takes somebody off, for example when they never answer.
 
-Each reviewer shows as not started, reviewing or finished, and **Steps** lists what happened and when. If somebody has not started, or not finished, after two hours, PR Relay tells you once. The hours are a setting; 0 turns it off.
+Each reviewer shows as not started, reviewing or finished, and **Steps** lists what happened and when. If somebody has not started, or not finished, after two hours, PR Party tells you once. The hours are a setting; 0 turns it off.
 
-Everybody on the pull request needs version 0.5 or later.
+Everybody on the pull request needs version 0.5 or later, under the old name or the new one.
 
 ### What "Ready to merge" means
 
-The agents being done is not enough. PR Relay says "Ready for … to merge" only when, for the newest commit:
+The agents being done is not enough. PR Party says "Ready for … to merge" only when, for the newest commit:
 
 - every reviewer's agent has looked at it and has nothing left to raise,
 - every check has passed, and those the branch requires have really run,
@@ -81,18 +85,18 @@ The agents being done is not enough. PR Relay says "Ready for … to merge" only
 
 **It conflicts:** the author is asked, and can let their agent merge the base branch and resolve it.
 
-**Nothing to read:** with no checks at all it says so. If PR Relay may not read the checks, it never says ready, and asks you to look.
+**Nothing to read:** with no checks at all it says so. If PR Party may not read the checks, it never says ready, and asks you to look.
 
 ### When two pull requests collide
 
-PR Relay compares your open pull requests with everything else that is open in the same repository, every five minutes and on **Refresh**. No agent and no tokens are used.
+PR Party compares your open pull requests with everything else that is open in the same repository, every five minutes and on **Refresh**. No agent and no tokens are used.
 
 - **Will conflict:** a trial merge with Git found a real conflict. You get one notification per pair, and which one to merge first: the one that avoids the conflict if there is such an order, else the one that is ready, then the bigger one, then the older one.
-- **Same function changed:** Git can merge both, but both change the same function. This is only listed, without a notification. PR Relay does not claim that they break together; test them together.
+- **Same function changed:** Git can merge both, but both change the same function. This is only listed, without a notification. PR Party does not claim that they break together; test them together.
 
 Press **Warnings** next to the list to choose between a notification, only the list, or off. It is in the plugin's settings too. Off also stops the comparing. "Ready to merge" always checks for conflicts with the base branch.
 
-Pull requests built on top of each other are left out. The comparison needs a copy of the repository on your computer: a project in Orca, or one PR Relay has already worked in. It never downloads one for this. It needs Git 2.38 or later.
+Pull requests built on top of each other are left out. The comparison needs a copy of the repository on your computer: a project in Orca, or one PR Party has already worked in. It never downloads one for this. It needs Git 2.38 or later.
 
 ### On every pull request
 
@@ -106,23 +110,23 @@ Starting by itself, tests to run before a push, runs per day, the model and the 
 
 ## How two laptops connect
 
-There is no server. Each pull request gets one status comment that updates itself, kept by the author's PR Relay, and one short comment per reviewer, kept by theirs. So two laptops never overwrite each other. GitHub's reviewer request marks the reviewer's turn. Once a minute PR Relay asks GitHub which open pull requests involve you, and reads only the ones with a hand-off.
+There is no server. Each pull request gets one status comment that updates itself, kept by the author's PR Party, and one short comment per reviewer, kept by theirs. So two laptops never overwrite each other. GitHub's reviewer request marks the reviewer's turn. Once a minute PR Party asks GitHub which open pull requests involve you, and reads only the ones with a hand-off.
 
 ### Through an MCP server instead of `gh`
 
-Some companies only let tools reach GitHub through their own MCP server. In the panel, press **Change** next to "Reads GitHub through gh". PR Relay then asks each MCP server in your Claude Code settings for its list of tools, which starts the ones that are commands, and selects the one that has the GitHub tools. You confirm with **Use …**, and it stays chosen. Each server only ever gets its own key. If none fits, each says what it lacks. PR Relay reads the list of tools, matches them to the things it needs, and shows the matches so you can correct them. If something necessary is missing it says what, and never falls back to `gh`.
+Some companies only let tools reach GitHub through their own MCP server. In the panel, press **Change** next to "Reads GitHub through gh". PR Party then asks each MCP server in your Claude Code settings for its list of tools, which starts the ones that are commands, and selects the one that has the GitHub tools. You confirm with **Use …**, and it stays chosen. Each server only ever gets its own key. If none fits, each says what it lacks. PR Party reads the list of tools, matches them to the things it needs, and shows the matches so you can correct them. If something necessary is missing it says what, and never falls back to `gh`.
 
-- PR Relay calls the server directly, without Claude, so checking costs no tokens. Ask whether your company allows programs other than Claude Code to use it.
+- PR Party calls the server directly, without Claude, so checking costs no tokens. Ask whether your company allows programs other than Claude Code to use it.
 - It can use a server that starts with a command, or one at a web address with a key in your Claude Code settings. It cannot sign in through a browser yet, and does not touch Claude Code's own sign-in.
 - Git still fetches and pushes with your own Git login.
-- MCP servers usually cannot say who last edited a comment. PR Relay then waits for you to press Start each time, unless you turn on "Start even if the last editor is unknown" in its settings.
+- MCP servers usually cannot say who last edited a comment. PR Party then waits for you to press Start each time, unless you turn on "Start even if the last editor is unknown" in its settings.
 
 ## Safety
 
 - A hand-off starts your agent only if both its author and the last person who edited it are people you accepted or sent a pull request to. They are listed in the plugin's settings.
 - Agents run as `claude -p` with your own user settings, so an LLM gateway keeps working. No Claude Code hooks are used.
 - The reviewing agent can read and search a separate copy of the code. The fixing agent can also edit that copy. Neither gets a shell, the web or MCP servers, and settings inside the pull request are ignored.
-- PR Relay itself commits and pushes, only to the pull request's own branch, and never with force. It does not push to forks.
+- PR Party itself commits and pushes, only to the pull request's own branch, and never with force. It does not push to forks.
 - Logs of failed checks go to the author's agent as evidence, marked as untrusted. They are never copied into the pull request.
 - Reviews are posted as comments, never as approvals.
 - **Your test command does run the pull request's code** on the author's computer, as running the tests yourself would. It is empty by default.

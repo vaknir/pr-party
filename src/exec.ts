@@ -42,7 +42,7 @@ export async function loginShellEnv(base: Env = process.env as Env): Promise<Env
   let shell = base.SHELL
   try { shell ||= userInfo().shell ?? '' } catch { /* no passwd entry */ }
   if (!shell || !/\/(zsh|bash|sh|fish)$/.test(shell)) return base
-  const mark = '__pr_relay_env__'
+  const mark = '__pr_party_env__'
   try {
     const { stdout } = await run(shell, ['-ilc', `printf '%s' ${mark}; command env -0; printf '%s' ${mark}`], { env: base, timeoutMs: 10_000 })
     const body = stdout.split(mark)[1]

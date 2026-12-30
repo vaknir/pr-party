@@ -144,7 +144,7 @@ export class Collider {
       let one = first.headSha
       if (!solo.length) {
         const tree = (await git('merge-tree', '--write-tree', '--no-messages', base, first.headSha)).split('\n')[0]!
-        one = await git('-c', 'user.name=PR Relay', '-c', 'user.email=pr-relay@example.invalid', 'commit-tree', tree, '-p', base, '-p', first.headSha, '-m', 'Trial merge')
+        one = await git('-c', 'user.name=PR Party', '-c', 'user.email=pr-party@example.invalid', 'commit-tree', tree, '-p', base, '-p', first.headSha, '-m', 'Trial merge')
       }
       // What already conflicts with the base alone is shown there, not blamed on the other one.
       return ((await trialMerge(git, one, second.headSha)) ?? []).filter((f) => !soloA.includes(f) && !soloB.includes(f))

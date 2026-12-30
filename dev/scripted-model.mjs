@@ -1,4 +1,4 @@
-// A stand-in for the model behind Claude Code, for trying PR Relay without spending tokens.
+// A stand-in for the model behind Claude Code, for trying PR Party without spending tokens.
 // The real `claude` program runs; only its answers are scripted, and they fit the demo repository.
 //   node dev/scripted-model.mjs 8787
 //   ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_API_KEY=scripted

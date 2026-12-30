@@ -23,7 +23,7 @@ let timers: NodeJS.Timeout[] = []
 let servers: McpClient[] = []
 
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
-  const root = join(homedir(), '.pr-relay')
+  const root = join(homedir(), '.pr-party')
   await mkdir(root, { recursive: true })
   let envPromise: Promise<Env> | null = null
   const env = () => (envPromise ??= loginShellEnv())
@@ -80,14 +80,14 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const client = new McpClient(server, await env())
     try { return { client, tools: await client.tools() } } catch (e) {
       client.close()
-      if (e instanceof SignInNeeded) throw new Error(`${e.message} PR Relay can only use a key that is in your Claude Code settings, and does not touch Claude Code's own sign-in.`)
+      if (e instanceof SignInNeeded) throw new Error(`${e.message} PR Party can only use a key that is in your Claude Code settings, and does not touch Claude Code's own sign-in.`)
       throw e
     }
   }
   const viaServer = async (name: string, picks: Picks): Promise<{ client: McpClient; github: McpGitHub }> => {
     const { client, tools } = await connect(name)
     const gaps = missing(matchTools(tools, picks))
-    if (gaps.length) { client.close(); throw new Error(`"${name}" cannot do this for PR Relay: ${gaps.map((g) => g.title.toLowerCase()).join(', ')}.`) }
+    if (gaps.length) { client.close(); throw new Error(`"${name}" cannot do this for PR Party: ${gaps.map((g) => g.title.toLowerCase()).join(', ')}.`) }
     servers.push(client)
     return { client, github: new McpGitHub(name, client, tools, picks) }
   }
@@ -261,7 +261,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const target = all.find((w) => w.id === here?.workspaceId) ?? all[0]
     if (!target) throw new Error('Open a workspace in Orca first')
     const { terminalId } = await orca.host.call('terminal.create', {
-      workspaceId: target.id, title: `Relay ${s(i.key)}`, command: `cd ${quote(run.dir)} && claude --resume ${quote(run.sessionId)}`
+      workspaceId: target.id, title: `PR Party ${s(i.key)}`, command: `cd ${quote(run.dir)} && claude --resume ${quote(run.sessionId)}`
     })
     await orca.host.call('terminal.focus', { terminalId })
   })
@@ -291,8 +291,8 @@ export function summarize(snap: Snapshot): { text: string; tone: 'neutral' | 'ac
   const needs = [...asked, ...live.filter((i) => i.hold || (i.state!.turn === 'person' && i.state!.ask?.who.toLowerCase() === me.toLowerCase()))]
   const working = live.filter((i) => i.run && !i.run.endedAt)
   const ready = live.filter((i) => i.state!.turn === 'done' && i.gate?.status === 'ready')
-  if (needs.length) return { text: `Relay: ${needs.length} need${needs.length === 1 ? 's' : ''} you`, tone: 'warning', tooltip: needs.map((i) => i.key).join(', ') }
-  if (working.length) return { text: `Relay: ${working[0]!.run!.job === 'review' ? 'reviewing' : 'fixing'} #${working[0]!.number}`, tone: 'accent', tooltip: working.map((i) => i.key).join(', ') }
-  if (ready.length) return { text: `Relay: ${ready.length} ready`, tone: 'success', tooltip: ready.map((i) => i.key).join(', ') }
-  return { text: 'Relay', tone: 'neutral', tooltip: snap.trouble ? `PR Relay: ${snap.trouble}`.slice(0, 250) : 'PR Relay: nothing waits for you' }
+  if (needs.length) return { text: `PR Party: ${needs.length} need${needs.length === 1 ? 's' : ''} you`, tone: 'warning', tooltip: needs.map((i) => i.key).join(', ') }
+  if (working.length) return { text: `PR Party: ${working[0]!.run!.job === 'review' ? 'reviewing' : 'fixing'} #${working[0]!.number}`, tone: 'accent', tooltip: working.map((i) => i.key).join(', ') }
+  if (ready.length) return { text: `PR Party: ${ready.length} ready`, tone: 'success', tooltip: ready.map((i) => i.key).join(', ') }
+  return { text: 'PR Party', tone: 'neutral', tooltip: snap.trouble ? `PR Party: ${snap.trouble}`.slice(0, 250) : 'PR Party: nothing waits for you' }
 }

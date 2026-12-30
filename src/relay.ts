@@ -447,7 +447,7 @@ export class Relay {
     const base = await this.d.github.checks(pull, pull.baseRef).catch(() => null)
     const broken = (n: string) => base?.list.some((c) => c.name === n && c.state === 'failed') === true
     if (names.every(broken)) return this.askPerson(i, { repair }, this.login!, `${what}, and on ${pull.baseRef} too. This pull request may not be the cause.`)
-    if (!(await this.failures(pull, failed)).length) return this.askPerson(i, { repair }, this.login!, `${what}, and PR Relay cannot read why.`)
+    if (!(await this.failures(pull, failed)).length) return this.askPerson(i, { repair }, this.login!, `${what}, and PR Party cannot read why.`)
     await this.saveMain(i, { ...i.main!, id: newId(), turn: 'author', repair, repairs: i.main!.repairs + 1 })
     this.tell('info', i, `${what}: ${i.title}`, 'Your agent gets the error and fixes it.')
   }
@@ -510,7 +510,7 @@ export class Relay {
       if (!lifted) return
       i.hold = null
     }
-    if (i.main!.old && job === 'review') return this.holdBack(i, 'error', `${i.main!.author} has an older PR Relay than you. It continues when both have the newest version.`)
+    if (i.main!.old && job === 'review') return this.holdBack(i, 'error', `${i.main!.author} has an older PR Party than you. It continues when both have the newest version.`)
     if (!i.forced) {
       const verb = job === 'review' ? 'review' : 'fix'
       if (!this.settings.autoStart) return this.holdBack(i, 'manual', `Waiting for you to start the ${verb}.`)
@@ -726,7 +726,7 @@ export class Relay {
     this.tell('start', i, 'Your agent started fixing')
     const state = i.main!
     const pull = await this.d.github.pull(i)
-    if (!pull.headRepo || !sameLogin(pull.headRepo, pull.repo)) throw new Error('This pull request comes from a fork, or GitHub does not say where it comes from. PR Relay only pushes to branches of the same repository.')
+    if (!pull.headRepo || !sameLogin(pull.headRepo, pull.repo)) throw new Error('This pull request comes from a fork, or GitHub does not say where it comes from. PR Party only pushes to branches of the same repository.')
     this.step(i, 'Getting a separate copy of the code')
     const { dir } = await this.d.checkouts.open(pull, 'fix')
     if (state.repair) return this.repair(i, pull, dir, state.repair)
@@ -736,7 +736,7 @@ export class Relay {
     if (!result) return
     const out = readFix(result.output)
     this.step(i, 'Pushing the fix')
-    const sha = await this.d.checkouts.commitAndPush(pull, dir, `${out.summary || 'Address review findings'}\n\nPR Relay, round ${state.round}`)
+    const sha = await this.d.checkouts.commitAndPush(pull, dir, `${out.summary || 'Address review findings'}\n\nPR Party, round ${state.round}`)
     if (sha) i.headSha = sha
     // From here on `i.main`, not `state`: the person may have changed the reviewers meanwhile.
     const findings = i.main!.findings.map((f): Finding => {
@@ -803,7 +803,7 @@ export class Relay {
       if (left.length) return this.askPerson(i, {}, this.login!, `${naming(left)} still ${left.length > 1 ? 'have' : 'has'} conflicts after ${this.login}'s agent tried.`)
     }
     this.step(i, 'Pushing the fix')
-    const sha = await this.d.checkouts.commitAndPush(pull, dir, `${summary}\n\nPR Relay`)
+    const sha = await this.d.checkouts.commitAndPush(pull, dir, `${summary}\n\nPR Party`)
     if (!sha) return this.askPerson(i, {}, this.login!, `${this.login}'s agent did not change anything. ${reply}`)
     i.headSha = sha
     const now = this.stamp()
@@ -841,7 +841,7 @@ export class Relay {
     if (!this.running.has(key)) await this.refresh(i)
     const { add, remove } = change
     const known = (l: string) => i.main!.reviewers.some((r) => sameLogin(r, l))
-    if (!i.main || i.pullState !== 'open') throw new Error('This pull request is not in the relay any more')
+    if (!i.main || i.pullState !== 'open') throw new Error('This pull request is not in PR Party any more')
     if (!this.isMe(i.main.author)) throw new Error(`Only ${i.main.author} can change who reviews`)
     if (remove && !known(remove)) throw new Error(`${remove} does not review this pull request`)
     if (add && known(add)) throw new Error(`${add} reviews it already`)
@@ -861,7 +861,7 @@ export class Relay {
     const m = /^\s*(?:https?:\/\/([\w.-]+(?::\d+)?)\/)?([\w.-]+\/[\w.-]+)(?:\/pulls?\/|#)(\d+)(?:[/?#]\S*)?\s*$/.exec(link)
     if (!m) throw new Error('Paste the link of a pull request, such as https://github.com/acme/shop/pull/42')
     const ref = { repo: m[2]!, number: Number(m[3]) }
-    const other = (host: string) => new Error(`That pull request is on ${m[1]}, but PR Relay looks at ${host}. Change it under GitHub access.`)
+    const other = (host: string) => new Error(`That pull request is on ${m[1]}, but PR Party looks at ${host}. Change it under GitHub access.`)
     const host = await this.d.github.host()
     if (m[1] && host && !sameLogin(m[1], host)) throw other(host)
     this.login = await this.d.github.me()
@@ -915,7 +915,7 @@ export class Relay {
 
   private item(key: string): Item {
     const i = this.items.get(key)
-    if (!i) throw new Error('This pull request is not in PR Relay any more')
+    if (!i) throw new Error('This pull request is not in PR Party any more')
     return i
   }
   start(key: string): void {

@@ -207,6 +207,25 @@ textarea:focus, .text:focus { box-shadow: inset 0 0 0 1.5px var(--baton); }
 .toast p { grid-column: 2; opacity: .72; }
 .toast.leaving { opacity: 0; transform: translateY(8px); transition: .25s; }
 @keyframes up { from { opacity: 0; transform: translateY(16px) scale(.97); } }
+/* One small burst when a pull request becomes ready. Invisible once it is over. */
+.toast { position: relative; }
+.confetti { position: absolute; left: 50%; top: 0; width: 0; height: 0; }
+.confetti s { position: absolute; width: 6px; height: 9px; border-radius: 1.5px; background: var(--baton); opacity: 0; animation: burst 1.1s var(--ease) .15s; }
+@keyframes burst { 0% { opacity: 1; transform: none; } 65% { opacity: 1; } 100% { opacity: 0; transform: translate(var(--x), var(--y)) rotate(var(--r)); } }
+.confetti s:nth-child(1) { --x: -150px; --y: -38px; --r: 0deg; }
+.confetti s:nth-child(2) { --x: -127px; --y: -75px; --r: 97deg; background: var(--good); }
+.confetti s:nth-child(3) { --x: -104px; --y: -66px; --r: 194deg; background: #ffc83d; }
+.confetti s:nth-child(4) { --x: -81px; --y: -57px; --r: 291deg; }
+.confetti s:nth-child(5) { --x: -58px; --y: -48px; --r: 28deg; background: var(--good); }
+.confetti s:nth-child(6) { --x: -35px; --y: -39px; --r: 125deg; background: #ffc83d; }
+.confetti s:nth-child(7) { --x: -12px; --y: -76px; --r: 222deg; }
+.confetti s:nth-child(8) { --x: 12px; --y: -67px; --r: 319deg; background: var(--good); }
+.confetti s:nth-child(9) { --x: 35px; --y: -58px; --r: 56deg; background: #ffc83d; }
+.confetti s:nth-child(10) { --x: 58px; --y: -49px; --r: 153deg; }
+.confetti s:nth-child(11) { --x: 81px; --y: -40px; --r: 250deg; background: var(--good); }
+.confetti s:nth-child(12) { --x: 104px; --y: -77px; --r: 347deg; background: #ffc83d; }
+.confetti s:nth-child(13) { --x: 127px; --y: -68px; --r: 84deg; }
+.confetti s:nth-child(14) { --x: 150px; --y: -59px; --r: 181deg; background: var(--good); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before { animation: none !important; transition: none !important; }
   .live.now li:last-child .txt { color: var(--fg); background: none; }

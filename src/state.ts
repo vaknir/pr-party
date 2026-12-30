@@ -1,4 +1,4 @@
-// What the laptops share, in comments on the pull request. People read the Markdown, PR Relay reads
+// What the laptops share, in comments on the pull request. People read the Markdown, PR Party reads
 // the JSON hidden in it. Everything parsed here was written by somebody else, so it is validated.
 //
 // GitHub cannot tell two laptops that they edit one comment at the same moment, so every comment has
@@ -86,6 +86,7 @@ export type View = RelayState & { reviews: Review[] }
 
 export const MAX_ROUNDS = 3
 export const MAX_REVIEWERS = 5
+// The hidden marks keep the plugin's first name, PR Relay, so old and new versions understand each other.
 const STATUS = '<!-- pr-relay:v2 '
 const ANSWER = '<!-- pr-relay-answer:v2 '
 const STATUS_V1 = '<!-- pr-relay:v1 '
@@ -245,7 +246,7 @@ const names = (list: string[], write = (l: string) => plain(l)) => list.map(writ
 function headline(s: View): string {
   if (s.turn === 'done') return `**Done.** ${s.reviewers.length > 1 ? 'Nobody\u2019s agent has' : `${plain(s.reviewers[0]!)}'s agent has nothing`}${s.reviewers.length > 1 ? ' anything' : ''} left to raise. A person merges, once the checks pass.`
   if (s.turn === 'person') return `**Needs a person: ${plain(s.ask?.who ?? s.author)}.** ${plain(s.ask?.why ?? '')}`
-  // Checked logins, so real mentions: GitHub tells a teammate who does not have PR Relay too.
+  // Checked logins, so real mentions: GitHub tells a teammate who does not have PR Party too.
   if (s.turn === 'author') return s.working ? `**${plain(s.author)}'s agent is fixing${s.repair ? (s.repair.kind === 'checks' ? ' a failed check' : ' a merge conflict') : ''}**` : `**Your turn: @${s.author}**`
   const waiting = s.reviews.filter((r) => r.status === 'waiting').map((r) => r.login)
   const working = s.reviews.filter((r) => r.status === 'working').map((r) => r.login)
@@ -273,14 +274,14 @@ const trim = (max: number) => (f: Finding): Finding => ({ ...f, detail: f.detail
 
 export function renderComment(s: View): string {
   const { reviews: _derived, ...state } = s
-  const lines = [`**PR Relay** · Round ${s.round} of ${s.maxRounds}`, '', headline(s)]
+  const lines = [`**PR Party** · Round ${s.round} of ${s.maxRounds}`, '', headline(s)]
   const list = (title: string, items: string[]) => {
     if (items.length) lines.push('', `**${title}**`, ...items.map((i) => `- ${plain(i, 240)}`))
   }
   if (s.reviewers.length > 1) list('Reviewers', s.reviews.map((r) => `${r.login}: ${reviewText(r)}`))
   list('Focus', s.focus.map((f) => `${f.text} (${f.by})`))
   if (s.turn === 'reviewer' && s.round === 1 && s.reviews.every((r) => r.status === 'waiting')) {
-    lines.push('', `${plain(s.author)} sent this for review. Without PR Relay 0.5 or later, review it as you always do.`)
+    lines.push('', `${plain(s.author)} sent this for review. Without PR Party, review it as you always do.`)
   }
   if (s.findings.length) {
     lines.push('', '**Findings**')
@@ -295,7 +296,7 @@ export function renderComment(s: View): string {
 }
 export function renderAnswer(a: Answer): string {
   const line = a.working ? 'Reviewing now' : a.decision ? 'Decision made' : a.result ? (a.result.findings.length ? `Review finished: ${count(a.result.findings.length, 'new finding')}` : 'Review finished: nothing new to raise') : 'Not started'
-  return fitting((max) => `${hide(ANSWER, a.result ? { ...a, result: { ...a.result, findings: a.result.findings.map(trim(max)) } } : a)}\n**PR Relay** · ${plain(a.reviewer)}'s agent\n\n${line}. See the status comment for whose turn it is.`)
+  return fitting((max) => `${hide(ANSWER, a.result ? { ...a, result: { ...a.result, findings: a.result.findings.map(trim(max)) } } : a)}\n**PR Party** · ${plain(a.reviewer)}'s agent\n\n${line}. See the status comment for whose turn it is.`)
 }
 
 const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '')

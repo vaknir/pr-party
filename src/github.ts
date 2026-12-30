@@ -1,4 +1,4 @@
-// Everything PR Relay needs from GitHub, and the first way in: the `gh` program. The other way,
+// Everything PR Party needs from GitHub, and the first way in: the `gh` program. The other way,
 // an MCP server, is in mcp-github.ts.
 import { isRelayComment } from './state.ts'
 import type { OpenPull } from './collide.ts'
@@ -92,7 +92,7 @@ export class GhCli implements GitHub {
     } catch (e) {
       const said = e instanceof CommandError ? e.stderr : ''
       if (/gh auth login|HTTP 401|Bad credentials/i.test(said)) throw new Error(`You are signed out of GitHub. Run this in a terminal: gh auth login --hostname ${await this.host()}`)
-      if (/was not found on this computer/.test(String(e))) throw new Error('PR Relay reads GitHub with the `gh` program. Install it from cli.github.com, then run: gh auth login')
+      if (/was not found on this computer/.test(String(e))) throw new Error('PR Party reads GitHub with the `gh` program. Install it from cli.github.com, then run: gh auth login')
       throw e
     }
   }

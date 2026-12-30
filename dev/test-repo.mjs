@@ -1,11 +1,11 @@
 // Makes the trial's small project as a normal Git folder, for a test with two real people:
-//   node dev/test-repo.mjs ~/relay-test
+//   node dev/test-repo.mjs ~/party-test
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { DEMO } from '../src/demo.ts'
 
-const dir = resolve(process.argv[2] ?? 'relay-test')
+const dir = resolve(process.argv[2] ?? 'party-test')
 if (existsSync(dir)) { console.error(`${dir} already exists. Choose a new folder.`); process.exit(1) }
 mkdirSync(dir, { recursive: true })
 const git = (...args) => execFileSync('git', args, { cwd: dir, stdio: ['ignore', 'ignore', 'inherit'] })

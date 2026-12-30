@@ -1,5 +1,5 @@
 // GitHub through an MCP server. Servers name their tools and arguments differently, so each action
-// PR Relay needs is matched to a tool by name and arguments, and a person can correct the match.
+// PR Party needs is matched to a tool by name and arguments, and a person can correct the match.
 // An action without a tool is reported. Nothing here ever falls back to `gh`.
 import type { OpenPull } from './collide.ts'
 import type { Check, Checks } from './ready.ts'
@@ -15,7 +15,7 @@ type Need = {
   /** For one tool with many methods: which of its methods to use. */
   modes: string[]
   args: Arg[]
-  /** What happens without it; undefined when PR Relay cannot work without it. */
+  /** What happens without it; undefined when PR Party cannot work without it. */
   without?: string
 }
 type Arg = 'repo' | 'number' | 'query' | 'body' | 'commentId' | 'reviewers' | 'event' | 'job'
@@ -41,7 +41,7 @@ export const NEEDS: Record<Action, Need> = {
   editComment: { title: 'Update the status comment', names: ['updateissuecomment', 'editissuecomment', 'updateprcomment', 'editprcomment', 'updatecomment', 'editcomment'], modes: ['update', 'edit'], args: ['repo', 'commentId', 'body'], without: 'Every step is posted as a new comment instead.' },
   requestReview: { title: 'Ask for a review', names: ['requestprreviewers', 'requestreviewers', 'requestprreview', 'requestreview', 'addprreviewers', 'addreviewers', 'updatepr'], modes: ['requestreviewers', 'addreviewers', 'update'], args: ['repo', 'number', 'reviewers'] },
   review: { title: 'Post the review', names: ['prreviewwrite', 'createprreview', 'submitprreview', 'createandsubmitprreview', 'addprreview', 'createreview', 'submitreview'], modes: ['create', 'submit'], args: ['repo', 'number', 'body', 'event'], without: 'The review is posted as a normal comment instead.' },
-  checks: { title: 'Read its checks', names: ['prread', 'getprcheckruns', 'getprchecks', 'listprchecks', 'getcheckruns', 'listcheckruns', 'getcheckrunsforref', 'listcheckrunsforref', 'getprstatus', 'getcombinedstatus', 'getcommitstatus', 'getchecks', 'listchecks'], modes: ['getcheckruns', 'getchecks', 'listcheckruns', 'getstatus'], args: ['repo'], without: 'PR Relay then says that you have to look at the checks yourself.' },
+  checks: { title: 'Read its checks', names: ['prread', 'getprcheckruns', 'getprchecks', 'listprchecks', 'getcheckruns', 'listcheckruns', 'getcheckrunsforref', 'listcheckrunsforref', 'getprstatus', 'getcombinedstatus', 'getcommitstatus', 'getchecks', 'listchecks'], modes: ['getcheckruns', 'getchecks', 'listcheckruns', 'getstatus'], args: ['repo'], without: 'PR Party then says that you have to look at the checks yourself.' },
   log: { title: 'Read the log of a failed check', names: ['getjoblogs', 'getjoblog', 'downloadjoblogs', 'getworkflowjoblogs', 'getcheckrunlogs', 'getcheckrunlog'], modes: ['getjoblogs', 'getlogs'], args: ['repo', 'job'], without: 'A failed check then waits for you, instead of being fixed by your agent.' }
 }
 const ACTIONS = Object.keys(NEEDS) as Action[]
@@ -83,7 +83,7 @@ function misfit(t: Tool, action: Action): string | null {
   }
   for (const extra of ['owner', 'page', 'perPage', 'sha'] as const) { const k = prop(t, extra); if (k) filled.add(k) }
   const more = (t.inputSchema?.required ?? []).find((r) => !filled.has(r) && props(t)[r]?.default === undefined && props(t)[r]?.const === undefined)
-  return more ? `It also asks for "${more}", which PR Relay does not know.` : null
+  return more ? `It also asks for "${more}", which PR Party does not know.` : null
 }
 
 export function matchTools(tools: Tool[], picks: Picks = {}): Row[] {
@@ -186,7 +186,7 @@ export class McpGitHub implements GitHub {
     return answers(await this.client.call(t.name, toolArgs(t, action, v)))
   }
   private odd(action: Action): Error {
-    return new Error(`PR Relay could not read the answer of "${this.rows.find((r) => r.action === action)!.tool}" on "${this.server}".`)
+    return new Error(`PR Party could not read the answer of "${this.rows.find((r) => r.action === action)!.tool}" on "${this.server}".`)
   }
 
   async me(): Promise<string> {
@@ -271,7 +271,7 @@ export class McpGitHub implements GitHub {
       const own = (await this.relayComments(ref)).find((c) => stampOf(c.body) === stamp)
       if (own) return own.id
     }
-    throw new Error(`The status comment was posted, but "${this.server}" does not give it back whole. PR Relay cannot pass the turn through this server.`)
+    throw new Error(`The status comment was posted, but "${this.server}" does not give it back whole. PR Party cannot pass the turn through this server.`)
   }
   async updateComment(ref: PullRef, commentId: number, body: string): Promise<void> {
     if (!this.tool('editComment')) return void (await this.createComment(ref, body))

@@ -186,7 +186,7 @@ function invitePage(i) {
 function onePage(d) {
   const i = d.items.find((x) => x.key === ui.key)
   if (i?.invite) return invitePage(i)
-  if (!i?.state) return h('main', { class: 'page' }, h('div', { class: 'empty' }, h('h2', {}, 'This pull request has left the relay'), h('p', {}, 'It was merged, closed, or its status comment was removed.'), button('Back to the list', () => go('list'))))
+  if (!i?.state) return h('main', { class: 'page' }, h('div', { class: 'empty' }, h('h2', {}, 'This pull request is no longer here'), h('p', {}, 'It was merged, closed, or its status comment was removed.'), button('Back to the list', () => go('list'))))
   const s = i.state
   const mine = same(s.author, me())
   const later = !live(i) && s.turn !== 'done' && s.turn !== 'person' && !i.hold
@@ -313,7 +313,7 @@ function suggest(repo) {
   orca.plugin.request('people', { view: ui.view, repo }, { timeoutMs: 60000 }).then((p) => { ui.people[repo] = p; draw() }).catch(() => {})
 }
 function nothingToSend(d) {
-  if (d.trouble) return h('p', { class: 'soft' }, 'PR Relay could not read your pull requests from GitHub.')
+  if (d.trouble) return h('p', { class: 'soft' }, 'PR Party could not read your pull requests from GitHub.')
   if (!d.checkedAt) return h('p', { class: 'soft' }, 'Looking for your pull requests…')
   const busy = d.items.some((i) => (i.mine || same(i.author, me())) && i.pullState === 'open' && i.state)
   return h('div', { class: 'none' },
@@ -359,7 +359,7 @@ function sendPage(d) {
       h('div', { class: 'ask handle' }, h('span', { class: 'soft', 'aria-hidden': 'true' }, '@'),
         h('input', { id: 'to', placeholder: 'GitHub username', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', maxlength: 100, oninput: (e) => { ui.draft.to = e.target.value; draw() } })),
       shown.length > 0 && h('div', { class: 'chips' }, shown.map((t) => h('button', { type: 'button', 'data-id': t, 'aria-pressed': String(same(t, typed)), onclick: () => { ui.draft.to = t; document.getElementById('to').value = t; draw() } }, h('span', { class: 'who' }, initials(t)), t))),
-      ui.view === 'real' && h('p', { class: 'hint' }, 'They are asked for a review on GitHub. With PR Relay, their agent starts once they accept you. Their answers can start yours.')),
+      ui.view === 'real' && h('p', { class: 'hint' }, 'They are asked for a review on GitHub. With PR Party, their agent starts once they accept you. Their answers can start yours.')),
     h('div', { class: 'field' }, h('label', { for: 'focus' }, 'Pay extra attention to'),
       h('textarea', { id: 'focus', rows: 3, maxlength: 600, placeholder: 'For example: a customer must never be charged twice', oninput: (e) => { ui.draft.focus = e.target.value } })),
     h('div', { class: 'field' }, button(ui.busy === 'send' ? 'Sending…' : `Send${typed ? ` to ${picked ?? typed}` : ''}`, send, 'go', { disabled: !mine.length || !typed || ui.busy === 'send' })))
@@ -369,7 +369,7 @@ const newsPage = (d) => h('main', { class: 'page', 'data-id': 'news' }, d.notice
   ? [d.notices.map((n) => h('button', { class: `note ${n.tone}`, type: 'button', onclick: () => go('one', n.key) }, h('i'), h('b', {}, cap(n.title)), h('span', { class: 'soft' }, ago(n.at)), h('p', {}, cap(n.body)))), h('div', { class: 'field' }, button('Clear all', () => act('clear-notices'), 'small'))]
   : h('div', { class: 'empty' }, h('h2', {}, 'No news yet'), h('p', {}, 'You will see here when an agent starts, finishes, or needs you.')))
 
-// --- the way to GitHub: `gh`, or an MCP server whose tools are matched to what PR Relay does
+// --- the way to GitHub: `gh`, or an MCP server whose tools are matched to what PR Party does
 async function openAccess() {
   ui.access = null
   go('access')
@@ -396,7 +396,7 @@ function verdict(x) {
   if (!s) return x.from === 'company' ? 'MCP server from your company\u2019s Claude Code settings' : 'MCP server from your Claude Code settings'
   if (s.problem) return s.problem
   const gone = s.rows.filter((r) => r.required && r.problem).map((r) => r.title.toLowerCase())
-  if (!gone.length) return 'Has the GitHub tools PR Relay needs'
+  if (!gone.length) return 'Has the GitHub tools PR Party needs'
   return gone.length === s.rows.filter((r) => r.required).length ? 'Has no GitHub tools' : `Cannot: ${gone.join(', ')}`
 }
 async function look(server, picks) {
@@ -423,7 +423,7 @@ function accessPage() {
   const use = async () => { if (await act('access-use', { server: a.pick, picks: f?.picks ?? {}, host: a.wanted })) { toast({ tone: 'done', title: a.pick ? `Connected through ${a.pick}` : `Connected to ${a.wanted}` }); go('list') } }
   return h('main', { class: 'page', 'data-id': 'access' },
     a.scanning && h('p', { class: 'finding-it' }, ring(null), `Looking for GitHub tools in your ${plural(a.servers.length, 'MCP server')}\u2026`),
-    a.scans && h('p', { class: 'finding-it' }, a.scans.some(fit) ? (a.auto ? `Found it: \u201c${a.auto}\u201d has the GitHub tools.` : 'These are your MCP servers, best match first.') : 'None of your MCP servers has all the GitHub tools PR Relay needs.'),
+    a.scans && h('p', { class: 'finding-it' }, a.scans.some(fit) ? (a.auto ? `Found it: \u201c${a.auto}\u201d has the GitHub tools.` : 'These are your MCP servers, best match first.') : 'None of your MCP servers has all the GitHub tools PR Party needs.'),
     h('div', { class: 'pick' }, ((servers, gh) => (a.scans?.some(fit) ? [...servers, gh] : [gh, ...servers]))(a.servers.map((x) => choice(x.name, x.name, verdict(x))), choice('', 'gh', 'The GitHub program, with your own login'))),
     !a.pick && h('div', { class: 'field', 'data-id': 'host' }, h('label', { for: 'host' }, 'GitHub host'),
       h('div', { class: 'ask handle' }, h('input', { id: 'host', placeholder: 'github.com', autocomplete: 'off', spellcheck: 'false', maxlength: 200, value: a.host, oninput: (e) => { a.wanted = e.target.value.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); draw() } })),
@@ -434,7 +434,7 @@ function accessPage() {
     a.problem && h('div', { class: 'trouble flush' }, h('b', {}, 'This server cannot be used yet'), a.problem),
     a.pick !== a.server || f || (!a.pick && a.wanted !== a.host) ? h('div', { class: 'field' }, button(ui.busy === 'access-use' ? 'Checking…' : `Use ${a.pick || a.wanted || 'gh'}`, use, 'go', { disabled: Boolean(a.pick && (!f || a.looking || gaps.length)) || ui.busy === 'access-use' })) : null,
     f && h('p', { class: 'hint-line soft' }, 'Choose a server only if you may use it from programs other than Claude Code. With a server, gh is not used at all. Git still fetches and pushes with your own login.'),
-    f && h('section', { class: 'part' }, h('h3', {}, 'What PR Relay needs', h('span', { class: 'soft' }, gaps.length ? `${gaps.length} missing` : 'all there')),
+    f && h('section', { class: 'part' }, h('h3', {}, 'What PR Party needs', h('span', { class: 'soft' }, gaps.length ? `${gaps.length} missing` : 'all there')),
       h('ul', { class: 'needs' }, f.rows.map((r) => h('li', { 'data-id': r.action, class: r.problem ? (r.required ? 'gap' : 'part-gap') : '' },
         icon(r.problem ? 'ring' : 'check', 16), h('b', {}, r.title),
         h('select', { 'aria-label': `Tool to use for: ${r.title}`, onchange: (e) => look(a.pick, { ...f.picks, [r.action]: e.target.value }) },
@@ -472,7 +472,7 @@ function draw() {
   const next = h('div', { id: 'app' },
     h('header', { class: 'bar' },
       !top && h('button', { class: 'icon back', type: 'button', 'aria-label': 'Back', onclick: () => go('list') }, icon('back', 18)),
-      h('div', { class: 'where' }, ui.page === 'one' ? h('span', { class: 'mono' }, ui.key) : h('h1', {}, title ?? 'PR Relay'), h('span', { class: 'synced' }, syncedText(d))),
+      h('div', { class: 'where' }, ui.page === 'one' ? h('span', { class: 'mono' }, ui.key) : h('h1', {}, title ?? 'PR Party'), h('span', { class: 'synced' }, syncedText(d))),
       h('button', { class: `refresh ${ui.syncing || ''}`, type: 'button', title: 'Read everything from GitHub again', 'aria-busy': String(ui.syncing === 'on'), disabled: ui.syncing === 'on', onclick: sync },
         ui.syncing === 'on' ? ring(d.progress) : icon(ui.syncing === 'ok' ? 'check' : 'refresh', 14), h('span', {}, { on: 'Syncing', ok: 'Synced' }[ui.syncing] ?? 'Refresh')),
       ui.page === 'one' && ui.view === 'real' && h('button', { class: 'icon', type: 'button', 'aria-label': 'Open on GitHub', title: 'Open on GitHub', onclick: () => { const i = d.items.find((x) => x.key === ui.key); if (i) orca.shell?.openExternal(i.url) } }, icon('out')),
@@ -516,7 +516,7 @@ function refresh() {
     if (v !== 'real' && !d.demo) { ui.view = 'real'; ui.page = 'list'; again = true; return }
     ui.data = d
     draw()
-  }).catch((e) => toast({ tone: 'trouble', title: 'PR Relay is not answering', body: e.message })).finally(() => {
+  }).catch((e) => toast({ tone: 'trouble', title: 'PR Party is not answering', body: e.message })).finally(() => {
     asking = null
     if (again || (ui.view && v !== ui.view)) { again = false; return refresh() }
   }))
@@ -524,7 +524,8 @@ function refresh() {
 function toast(n) {
   const box = document.getElementById('toasts')
   const leave = () => { el.classList.add('leaving'); setTimeout(() => el.remove(), 260) }
-  const el = h('button', { class: `toast ${n.tone}`, type: 'button', onclick: () => { leave(); if (n.key) go('one', n.key) } }, h('i'), h('b', {}, cap(n.title)), n.body && h('p', {}, cap(n.body)))
+  const el = h('button', { class: `toast ${n.tone}`, type: 'button', onclick: () => { leave(); if (n.key) go('one', n.key) } }, h('i'), h('b', {}, cap(n.title)), n.body && h('p', {}, cap(n.body)),
+    n.tone === 'done' && /^Ready to merge/.test(n.title) && h('span', { class: 'confetti', 'aria-hidden': 'true' }, Array.from({ length: 14 }, () => h('s'))))
   while (box.children.length > 0) box.firstChild.remove()
   box.append(el)
   setTimeout(leave, n.tone === 'trouble' || n.tone === 'you' ? 9000 : 5000)

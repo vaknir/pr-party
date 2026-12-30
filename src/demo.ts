@@ -31,7 +31,7 @@ export class LocalGitHub {
     this.origin = join(dir, `${repo.replace('/', '__')}.git`)
   }
   private git(cwd: string, ...args: string[]): Promise<string> {
-    const id = ['-c', 'user.name=PR Relay demo', '-c', 'user.email=demo@example.invalid', '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false']
+    const id = ['-c', 'user.name=PR Party demo', '-c', 'user.email=demo@example.invalid', '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false']
     return run('git', [...id, ...args], { cwd, env: this.env }).then((r) => r.stdout.trim())
   }
 

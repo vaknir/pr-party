@@ -1,11 +1,21 @@
 {
   "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
   "manifestVersion": 2,
-  "id": "pr-relay",
-  "name": "PR Relay",
-  "version": "0.8.0",
-  "description": "Hand a pull request to a teammate's agent and always see whose turn it is.",
+  "id": "pr-party",
+  "name": "PR Party",
+  "version": "0.9.0",
+  "description": "Send a pull request to a teammate: their Claude Code reviews, yours fixes, and you both see whose turn it is until it is ready to merge.",
+  "author": { "name": "vaknir", "url": "https://github.com/vaknir" },
+  "repository": "https://github.com/vaknir/pr-party",
+  "homepage": "https://github.com/vaknir/pr-party",
   "license": "MIT",
+  "icon": "images/icon.png",
+  "cover": { "path": "images/cover.png", "alt": "PR Party: your agent and your teammate's agent take turns on a pull request until it is ready to merge" },
+  "screenshots": [
+    { "path": "images/panel.png", "alt": "Orca with the PR Party panel open: a pull request is reviewed and ready to merge", "caption": "Reviewed, tests passed, ready for you to merge" },
+    { "path": "images/round.png", "alt": "Three states of the panel: sending a pull request, two agents reviewing it, and your agent fixing what they found", "caption": "Send it, let the agents take turns, merge it yourself" },
+    { "path": "images/details.png", "alt": "The panel showing two pull requests that will conflict, and the choice of an MCP server", "caption": "Conflicts between open pull requests, and GitHub through gh or an MCP server" }
+  ],
   "engines": { "orca": ">=1.4.291" },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -13,16 +23,16 @@
   "contributes": {
     "panels": [
       {
-        "id": "relay",
-        "title": "PR Relay",
-        "icon": { "path": "M4 8h11m-4-4 4 4-4 4M20 16H9m4 4-4-4 4-4" },
+        "id": "party",
+        "title": "PR Party",
+        "icon": { "path": "M3 21l4.5-12 7.5 7.5zM12.5 8.5c0-2.5 1-4 3.5-4M16 12c2 .5 3.5-.5 5-2M9.5 3v1.500M20 3.500l-1 1M20.5 15.500h.500" },
         "entry": "panel/index.html",
         "whenHidden": "keep"
       }
     ],
-    "commands": [{ "id": "check-now", "title": "PR Relay: Check for work now" }],
+    "commands": [{ "id": "check-now", "title": "PR Party: Check for work now" }],
     "statusBarItems": [
-      { "id": "turn", "text": "Relay", "icon": "refresh", "tooltip": "PR Relay", "command": "check-now" }
+      { "id": "turn", "text": "PR Party", "icon": "refresh", "tooltip": "PR Party", "command": "check-now" }
     ],
     "settings": [
       {
@@ -36,7 +46,7 @@
       {
         "key": "autoStart",
         "title": "Start my agent by itself",
-        "description": "Off: PR Relay tells you it is your turn and waits for you to press Start.",
+        "description": "Off: PR Party tells you it is your turn and waits for you to press Start.",
         "type": "boolean",
         "default": true
       },
@@ -68,7 +78,7 @@
       {
         "key": "dailyRuns",
         "title": "Agent runs per day",
-        "description": "PR Relay stops starting agents by itself after this many runs in a day.",
+        "description": "PR Party stops starting agents by itself after this many runs in a day.",
         "type": "integer",
         "default": 20,
         "minimum": 1,

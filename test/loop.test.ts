@@ -314,7 +314,7 @@ test('a teammate cannot make my agent push to a pull request I never sent', asyn
 
 test('a link that cannot work says why', async () => {
   const w = await world({})
-  await assert.rejects(w.nir.add('https://git.corp.example/a/b/pull/3'), /on git\.corp\.example, but PR Relay looks at github\.com/)
+  await assert.rejects(w.nir.add('https://git.corp.example/a/b/pull/3'), /on git\.corp\.example, but PR Party looks at github\.com/)
   await assert.rejects(w.nir.add('https://github.com/a/b/pull/3'), /does not show a\/b#3 to nir/)
   await assert.rejects(w.nir.add('hello'), /Paste the link/)
 })
