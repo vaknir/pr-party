@@ -2,6 +2,7 @@
 import { access, mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { CommandError, run, type Env } from './exec.ts'
+import type { OpenPull } from './collide.ts'
 import type { Pull } from './github.ts'
 
 export type Checkout = { dir: string; headSha: string }
@@ -13,6 +14,8 @@ export interface Checkouts {
   commitAndPush(pull: Pull, dir: string, message: string): Promise<string | null>
   /** Files that conflict when the newest commit is merged into its base; null when this Git cannot tell. */
   conflicts(pull: Pull): Promise<string[] | null>
+  /** Fetches these pull requests into a copy that is already here, to compare them. Null when there is no copy: none is made for this. */
+  survey(pull: Pull, all: OpenPull[]): Promise<{ git: (...args: string[]) => Promise<string>; at: Map<string, string> } | null>
   /** Merges the base into the checkout and leaves the conflicts in the files. Empty when there are none. */
   startMerge(pull: Pull, dir: string): Promise<string[]>
   /** Which of these files still have conflict marks in them. */
@@ -62,6 +65,16 @@ export class GitCheckouts implements Checkouts {
     return rows.find((url) => remoteId(url) === remoteId(pull.cloneUrl)) ?? pull.cloneUrl
   }
 
+  async survey(pull: Pull, all: OpenPull[]) {
+    const dir = join(this.root, 'repos', pull.repo.replace('/', '__'))
+    if (!(await this.findClone(pull)) && !(await exists(join(dir, 'HEAD')))) return null
+    const clone = await this.clone(pull)
+    const git = (...args: string[]) => this.git(clone, ...args)
+    const bases = [...new Set(all.map((p) => p.baseRef))].filter((b) => /^[\w][\w./-]*$/.test(b))
+    const remote = await this.remote(clone, pull)
+    await git('fetch', '--no-tags', remote, ...bases.map((b) => `+refs/heads/${b}:refs/pr-relay/heads/${b}`), ...all.map((p) => `+refs/pull/${p.number}/head:refs/pr-relay/${p.number}`))
+    return { git, at: new Map(await Promise.all(bases.map(async (b) => [b, await git('rev-parse', `refs/pr-relay/heads/${b}`)] as const))) }
+  }
   private async clone(pull: Pull): Promise<string> {
     this.host = !(await this.viaGh()) ? '' : /^https:\/\/([\w.-]+(?::\d+)?)\//.exec(pull.cloneUrl)?.[1] ?? ''
     const known = await this.findClone(pull)

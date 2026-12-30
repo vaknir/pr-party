@@ -1,6 +1,7 @@
 // Everything PR Relay needs from GitHub, and the first way in: the `gh` program. The other way,
 // an MCP server, is in mcp-github.ts.
 import { isRelayComment } from './state.ts'
+import type { OpenPull } from './collide.ts'
 import type { Check, Checks } from './ready.ts'
 import { CommandError, run, type Env } from './exec.ts'
 
@@ -48,6 +49,8 @@ export interface GitHub {
   cancelRequest(ref: PullRef, login: string): Promise<void>
   /** False when every change has to be a new comment. */
   editsComments(): Promise<boolean>
+  /** Everything open in one repository, the newest 100. */
+  openPulls(repo: string): Promise<OpenPull[]>
   /** The checks on one commit; null when they cannot be read. */
   checks(pull: Pull, sha?: string): Promise<Checks | null>
   /** What a failed check printed; empty when it cannot be read. Written by whatever the pull request ran. */
@@ -186,6 +189,12 @@ export class GhCli implements GitHub {
     await this.json(`repos/${ref.repo}/pulls/${ref.number}/requested_reviewers`, { method: 'DELETE', body: { reviewers: [login] } })
   }
   async editsComments(): Promise<boolean> { return true }
+  async openPulls(repo: string): Promise<OpenPull[]> {
+    assertRef({ repo, number: 1 })
+    return (await this.json(`repos/${repo}/pulls?state=open&sort=updated&direction=desc&per_page=100`) as Json[]).map((p) => ({
+      repo, number: p.number, title: p.title, author: p.user?.login ?? '', url: p.html_url, headSha: p.head.sha, headRef: p.head.ref, baseRef: p.base.ref, draft: p.draft === true
+    }))
+  }
   private needed = new Map<string, { at: number; names: string[] }>()
   /** Checks the branch demands, from its protection and its rules. Not everybody may read them. */
   private async required(pull: Pull): Promise<string[]> {

@@ -83,6 +83,15 @@ The agents being done is not enough. PR Relay says "Ready for … to merge" only
 
 **Nothing to read:** with no checks at all it says so. If PR Relay may not read the checks, it never says ready, and asks you to look.
 
+### When two pull requests collide
+
+PR Relay compares your open pull requests with everything else that is open in the same repository, every five minutes and on **Refresh**. No agent and no tokens are used.
+
+- **Will conflict:** a trial merge with Git found a real conflict. You get one notification per pair, and which one to merge first: the one that avoids the conflict if there is such an order, else the one that is ready, then the bigger one, then the older one.
+- **Same function changed:** Git can merge both, but both change the same function. This is only listed, without a notification. PR Relay does not claim that they break together; test them together.
+
+Pull requests built on top of each other are left out. The comparison needs a copy of the repository on your computer: a project in Orca, or one PR Relay has already worked in. It never downloads one for this. It needs Git 2.38 or later.
+
 ### On every pull request
 
 | | |
@@ -120,7 +129,7 @@ Some companies only let tools reach GitHub through their own MCP server. In the 
 
 Tried in Orca 1.4.327 on Linux with Claude Code 2.1.358: full rounds between two pretend people, rounds with two reviewers at the same time, waiting for a check that really ran, a disagreement, extra instructions during a run, and opening a session from the panel. Reading pull requests from github.com through `gh` was tried too. A full round also ran through GitHub's official MCP server, in front of a pretend GitHub. The model's answers were scripted (`dev/scripted-model.mjs`); everything around them was real.
 
-Failed checks and conflicts were tried in the tests, with real Git and pretend checks, not on GitHub.
+Failed checks and conflicts were tried in the tests, with real Git and pretend checks, not on GitHub. Finding collisions was tried on the 34 pull requests of a real repository.
 
 Not tried yet: a real model, writing to a real pull request, two real GitHub accounts, macOS, and GitHub Enterprise Server.
 

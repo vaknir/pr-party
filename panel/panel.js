@@ -121,7 +121,7 @@ function listPage(d) {
   return h('main', { class: 'page', 'data-id': `list-${ui.view}` }, groups.map(([id, title]) => {
     const rows = items.filter((i) => groupOf(i) === id)
     return rows.length > 0 && h('section', { class: `group ${id}`, 'data-id': id }, h('h2', {}, title), rows.map(card))
-  }), endTrial(d), accessLine(d))
+  }), collisionsPart(d.collisions, 'group'), endTrial(d), accessLine(d))
 }
 const through = (d) => (d.server ? `Reads GitHub through the MCP server “${d.server}”` : `Reads ${d.host} through gh`) + (d.me ? ` as ${d.me}. ` : '. ')
 const accessLine = (d) => ui.view === 'real' && h('p', { class: 'access-line soft', 'data-id': 'access' }, through(d), h('button', { type: 'button', onclick: openAccess }, 'Change'))
@@ -132,6 +132,7 @@ function emptyPage(d) {
     h('div', { class: 'empty' }, track0, h('h2', {}, 'Hand a pull request to a teammate\u2019s agent'),
       h('p', {}, 'It reviews, yours fixes, and you both see whose turn it is. A person always merges.'),
       !isMate() && button('Send a pull request', () => go('send'), 'go')),
+    collisionsPart(d.collisions, 'group'),
     endTrial(d),
     !d.demo && h('div', { class: 'alone', 'data-id': 'try' }, h('b', {}, 'Try it alone first'),
       h('p', {}, 'A made-up project with a real bug, and two pretend teammates, Dana and Omer. All sides run your own Claude Code, about three short runs, or five with both reviewers. Nothing goes to GitHub.'),
@@ -210,6 +211,7 @@ function onePage(d) {
         !live(i) && i.run?.sessionId && button('Open in Claude Code', () => act('open-session', { key: i.key }), 'small'))),
     reviewersPart(d, i),
     checksPart(i),
+    collisionsPart(d.collisions.filter((c) => c.repo === i.repo && (c.first.number === i.number || c.second.number === i.number)), 'part'),
     s.focus.length > 0 && h('section', { class: 'part focus' }, h('h3', {}, 'Asked to focus on'), h('ul', {}, s.focus.map((f) => h('li', {}, f.text, ' ', h('span', { class: 'soft' }, nameOf(f.by)))))),
     s.findings.length > 0 && h('section', { class: 'part' }, h('h3', {}, 'Findings', h('span', { class: 'soft' }, open ? `${open} open` : 'all settled')), s.findings.map(finding)),
     s.checked.length > 0 && h('section', { class: 'part' }, h('h3', {}, 'Checked'), list(s.checked, '', 'check')),
@@ -255,6 +257,21 @@ function reviewersPart(d, i) {
       mine && h('button', { class: 'link', type: 'button', 'aria-label': `Change ${r.login}`, onclick: open(r.login) }, 'Change'),
       edit?.remove === r.login && form()))))
 }
+// Measured with a trial merge: what conflicts, and what merges but changes the same function.
+function collisionsPart(list, cls) {
+  const hard = list.filter((c) => c.conflicts.length)
+  const soft = list.filter((c) => !c.conflicts.length)
+  const many = (l) => (l.length > 3 ? `${l.slice(0, 2).join(', ')} and ${l.length - 2} more` : names2(l))
+  const row = (c) => {
+    const pr = (p, n) => h('button', { type: 'button', class: 'pull', title: p.title, onclick: () => orca.shell?.openExternal(p.url), disabled: ui.view !== 'real' }, h('i', {}, n), h('span', { class: 'mono' }, `#${p.number}`), h('span', { class: 'title' }, p.title))
+    const fns = many([...new Set(c.functions.map((f) => f.name))])
+    return h('li', { 'data-id': `${c.repo}${c.first.number}-${c.second.number}`, class: c.conflicts.length ? 'hard' : '' }, pr(c.first, '1'), pr(c.second, '2'),
+      h('p', {}, c.conflicts.length ? (c.smooth ? `${c.why} The other way round they conflict in ${many(c.conflicts)}.` : `They conflict in ${many(c.conflicts)}. Merge #${c.first.number} first. ${c.why}`) : `Git can merge both, but both change ${fns}. Test them together.`))
+  }
+  const section = (title, rows, note) => rows.length > 0 && h('section', { class: `${cls} collide`, 'data-id': title }, h(cls === 'part' ? 'h3' : 'h2', {}, title), note && h('p', { class: 'soft hint-line' }, note), h('ul', {}, rows.map(row)))
+  return [section('Will conflict', hard), soft.length > 0 && h('details', { class: `${cls} collide`, 'data-id': 'soft' }, h('summary', {}, `Same function changed (${soft.length})`), h('ul', {}, soft.map(row)))]
+}
+const names2 = (l) => l.join(l.length === 2 ? ' and ' : ', ')
 function checksPart(i) {
   const all = i.gate?.checks ?? []
   if (!all.length) return null

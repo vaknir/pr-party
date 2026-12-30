@@ -1,6 +1,7 @@
 // GitHub through an MCP server. Servers name their tools and arguments differently, so each action
 // PR Relay needs is matched to a tool by name and arguments, and a person can correct the match.
 // An action without a tool is reported. Nothing here ever falls back to `gh`.
+import type { OpenPull } from './collide.ts'
 import type { Check, Checks } from './ready.ts'
 import { assertRef, fromRun, fromStatus, refKey, type GitHub, type LineComment, type Listed, type Pull, type PullRef, type RelayComment } from './github.ts'
 import { texts, type McpClient, type Schema, type Tool, type ToolResult } from './mcp.ts'
@@ -280,6 +281,25 @@ export class McpGitHub implements GitHub {
   /** No server seen so far can take a request back. The hand-off itself says who reviews. */
   async cancelRequest(): Promise<void> {}
   async editsComments(): Promise<boolean> { return this.tool('editComment') !== null }
+  private opened = new Map<string, { stamp: string; pull: OpenPull }>()
+  /** A search, then each pull request once per change: servers differ too much in how they list them. */
+  async openPulls(repo: string): Promise<OpenPull[]> {
+    assertRef({ repo, number: 1 })
+    const rows = list(await this.use('search', { query: `is:open is:pr repo:${repo}`, perPage: 40 }), (r) => typeof r.number === 'number')
+    if (!rows) throw this.odd('search')
+    const found: OpenPull[] = []
+    for (const r of rows.slice(0, 40)) {
+      const key = `${repo}#${r.number}`
+      const stamp = String(any(r, 'updated_at', 'updatedAt') ?? '')
+      const had = this.opened.get(key)
+      if (had && stamp && had.stamp === stamp) { found.push(had.pull); continue }
+      const p = await this.pull({ repo, number: r.number })
+      const pull = { repo, number: p.number, title: p.title, author: p.author, url: p.url, headSha: p.headSha, headRef: p.headRef, baseRef: p.baseRef, draft: r.draft === true }
+      this.opened.set(key, { stamp, pull })
+      found.push(pull)
+    }
+    return found
+  }
   async checks(pull: Pull, sha = pull.headSha): Promise<Checks | null> {
     const t = this.tool('checks')
     if (!t || (sha !== pull.headSha && !prop(t, 'sha'))) return null

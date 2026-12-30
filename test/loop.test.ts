@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { AgentError, type Agent, type RunRequest } from '../src/claude.ts'
 import { GitCheckouts } from '../src/checkout.ts'
 import { DEMO, LocalGitHub } from '../src/demo.ts'
+import { functionAt } from '../src/collide.ts'
 import type { Env } from '../src/exec.ts'
 import { Relay, type Settings } from '../src/relay.ts'
 import { tellingPart, type Checks } from '../src/ready.ts'
@@ -49,7 +50,7 @@ async function world(scripts: { nir?: Script; dana?: Script; omer?: Script }, ov
     const all = hub.find(ref).comments
     return merge(parseComment(all[0]!.body)!, all.map((c) => parseAnswer(c.body)).filter((a): a is Answer => a !== null))
   }
-  return { teams, clock, hub, ref, rebuild, nir, dana, omer, settle, state, notices, requests, key: `${ref.repo}#${ref.number}` }
+  return { root, teams, clock, hub, ref, rebuild, nir, dana, omer, settle, state, notices, requests, key: `${ref.repo}#${ref.number}` }
 }
 
 const finding = { severity: 'blocker', title: 'A retry can charge twice', detail: 'No key is sent.', file: 'src/pay.js', line: 9 }
@@ -564,4 +565,35 @@ test('when nobody says whether it merges, a trial merge on this computer answers
   w.clock.skip = 400_000
   await nir.sync()
   assert.match(w.state().ask!.why, /conflicts with main in src\/pay\.js/)
+})
+
+test('functions are found by indentation, with their class', () => {
+  const at = (code: string, line: number) => functionAt(code.split('\n'), line - 1)
+  const py = 'import x\n\nclass Monitor:\n    limit = 3\n\n    def scan(self,\n             now):\n        if now:\n            return 1\n\ndef main():\n    pass'
+  assert.deepEqual([1, 4, 6, 9, 11, 12].map((n) => at(py, n)), [null, null, 'Monitor.scan', 'Monitor.scan', 'main', 'main'])
+  const ts = 'export class Relay {\n  private x = 1\n  async look(): Promise<void> {\n    for (const i of a) {\n      go(i)\n    }\n  }\n}\nexport const pay = async (o: Order) => {\n  return 1\n}\nfunction outer() {\n  const inner = () => {\n    deep()\n  }\n}\nconst n = 4'
+  assert.deepEqual([2, 5, 10, 14, 17].map((n) => at(ts, n)), [null, 'Relay.look', 'pay', 'outer', null])
+  assert.equal(at('func (s *Server) Run(ctx context.Context) error {\n\treturn nil\n}', 2), 'Run')
+})
+
+test('colliding pull requests: a real conflict is told once, the same function quietly, the rest not at all', async () => {
+  const w = await world({})
+  const pay = DEMO.change['src/pay.js']!
+  const base = { 'src/shop.js': 'export function open() {\n  const a = 1\n  const b = 2\n  const c = 3\n  const d = 4\n  const e = 5\n  return a + b + c + d + e\n}\n\nexport function close() {\n  return 0\n}\n' }
+  await w.hub.pushTo('main', base)
+  const shop = base['src/shop.js']
+  await w.hub.add({ title: 'Other retry', author: 'dana', branch: 'two', change: { 'src/pay.js': pay.replace('ATTEMPTS = 3', 'ATTEMPTS = 5') } })
+  await w.hub.add({ title: 'A', author: 'nir', branch: 'three', change: { 'src/shop.js': shop.replace('a = 1', 'a = 10') } })
+  await w.hub.add({ title: 'B', author: 'dana', branch: 'four', change: { 'src/shop.js': shop.replace('e = 5', 'e = 50') } })
+  await w.hub.add({ title: 'C', author: 'dana', branch: 'five', change: { 'src/shop.js': shop.replace('return 0', 'return 1') } })
+  await w.hub.add({ title: 'On top of A', author: 'nir', branch: 'six', from: 'three', change: { 'src/shop.js': shop.replace('a = 1', 'a = 11') } })
+  await w.nir.tick(); await w.nir.idle()
+  assert.deepEqual(w.nir.snapshot().collisions, [], 'no copy of the repository here yet, so none is made')
+  await w.hub.as('nir').pull(w.ref)
+  await new GitCheckouts(w.root + '/nir', async () => env, async () => null).open(await w.hub.as('nir').pull(w.ref), 'review')
+  await w.nir.sync(); await w.nir.idle()
+  await w.nir.sync(); await w.nir.idle()
+  const got = w.nir.snapshot().collisions.map((c) => [c.first.number, c.second.number, c.conflicts, c.functions.map((f) => f.name)])
+  assert.deepEqual(got, [[1, 2, ['src/pay.js'], ['pay']], [3, 4, [], ['open']], [4, 6, [], ['open']]])
+  assert.deepEqual(w.notices.filter((n) => /conflict/.test(n)), ['nir: #1 and #2 will conflict'])
 })

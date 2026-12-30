@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto'
 import { AgentError, type Activity, type Agent, type Job, type Running } from './claude.ts'
 import type { Checkouts } from './checkout.ts'
+import { Collider, type Collision } from './collide.ts'
 import type { Env } from './exec.ts'
 import { commentableLines, refKey, type GitHub, type LineComment, type Pull, type PullRef } from './github.ts'
 import { judge, naming, tellingPart, type Check, type Checks, type Gate } from './ready.ts'
@@ -82,6 +83,8 @@ export type Snapshot = {
   trouble: string | null
   /** Why a pull request may not be listed. */
   gaps: string[]
+  /** My open pull requests that get in the way of another one. */
+  collisions: Collision[]
   checkedAt: number | null
   /** While looking: how many of the pull requests to read have been read. Null before that is known. */
   progress: { done: number; total: number } | null
@@ -128,6 +131,10 @@ export class Relay {
   private settings: Settings = { team: [], autoStart: true, notifyStart: true, dailyRuns: 20, testCommand: '', model: '' }
   private trouble: string | null = null
   private gaps: string[] = []
+  private collisions: Collision[] = []
+  private collider = new Collider()
+  private warned = new Set<string>()
+  private comparing: Promise<void> | null = null
   private progress: Snapshot['progress'] = null
   private checkedAt: number | null = null
   private day = { date: '', runs: 0 }
@@ -140,7 +147,7 @@ export class Relay {
   private now(): number { return this.d.now?.() ?? Date.now() }
 
   async load(): Promise<void> {
-    const saved = (await this.d.store.get('relay')) as { items?: Item[]; notices?: Notice[]; day?: { date: string; runs: number } } | null
+    const saved = (await this.d.store.get('relay')) as { items?: Item[]; notices?: Notice[]; warned?: string[]; day?: { date: string; runs: number } } | null
     for (const i of saved?.items ?? []) {
       if (i.run && !i.run.endedAt) i.run.endedAt = this.now()
       if (!i.answers) Object.assign(i, { state: null, main: null, answers: [], sources: [], mainId: null, answerId: null, wrote: '', nudged: [], gate: null, hold: null, updatedAt: '' })
@@ -148,13 +155,14 @@ export class Relay {
       this.items.set(i.key, i)
     }
     this.notices = saved?.notices ?? []
+    this.warned = new Set(saved?.warned)
     if (saved?.day) this.day = saved.day
     this.settings = await this.d.settings()
   }
 
   private saving: Promise<void> = Promise.resolve()
   private persist(): Promise<void> {
-    const value = structuredClone({ items: [...this.items.values()], notices: this.notices, day: this.day })
+    const value = structuredClone({ items: [...this.items.values()], notices: this.notices, day: this.day, warned: [...this.warned].slice(-500) })
     return (this.saving = this.saving.then(() => this.d.store.set('relay', value)).catch(() => {}))
   }
   private touch(): void {
@@ -165,7 +173,7 @@ export class Relay {
   snapshot(): Snapshot {
     return structuredClone({
       me: this.login, items: [...this.items.values()].filter((i) => i.state || i.invite || this.isMine(i)), notices: this.notices,
-      trouble: this.trouble, gaps: this.gaps, checkedAt: this.checkedAt, progress: this.progress, runsToday: this.day.date === this.today() ? this.day.runs : 0, settings: this.settings
+      trouble: this.trouble, gaps: this.gaps, collisions: this.collisions, checkedAt: this.checkedAt, progress: this.progress, runsToday: this.day.date === this.today() ? this.day.runs : 0, settings: this.settings
     })
   }
 
@@ -192,7 +200,7 @@ export class Relay {
     await this.tick()
   }
   /** Resolves when every agent run that has started is over. */
-  async idle(): Promise<void> { while (this.jobs.size) await Promise.all(this.jobs) }
+  async idle(): Promise<void> { while (this.jobs.size) await Promise.all(this.jobs); await this.comparing }
   async close(): Promise<void> {
     this.closed = true
     for (const [key, r] of this.running) { this.stopping.add(key); r?.stop() }
@@ -233,6 +241,37 @@ export class Relay {
     this.progress = null
     this.touch()
     for (const i of this.items.values()) this.consider(i)
+    if ((this.ticks - 1) % 5 === 0 && this.login && !this.closed) this.comparing ??= this.compare().catch(() => {}).finally(() => { this.comparing = null })
+  }
+
+  /** Every five minutes, or on Refresh: which open pull requests collide with one of mine? */
+  private async compare(): Promise<void> {
+    const mine = [...this.items.values()].filter((i) => this.isMine(i))
+    const found: Collision[] = []
+    for (const repo of [...new Set(mine.map((i) => i.repo))].slice(0, 10)) {
+      const known = this.collisions.filter((c) => c.repo === repo)
+      try {
+        const open = await this.d.github.openPulls(repo)
+        const own = (n: number) => mine.some((i) => i.repo === repo && i.number === n)
+        const one = open.find((p) => own(p.number))
+        if (!one || open.length < 2) continue
+        const here = await this.d.checkouts.survey(await this.d.github.pull({ repo, number: one.number }), open)
+        if (here) found.push(...await this.collider.of(repo).find(here.git, open, (p) => own(p.number), here.at, (p) => this.items.get(refKey(p))?.gate?.status === 'ready'))
+      } catch { found.push(...known) } // tried again in five minutes
+    }
+    if (this.closed) return
+    this.collisions = found
+    // Only real conflicts are worth an interruption, all new ones in one notice, and each pair once.
+    const key = (c: Collision) => `${c.repo} ${Math.min(c.first.number, c.second.number)} ${Math.max(c.first.number, c.second.number)}`
+    const fresh = found.filter((c) => c.conflicts.length && !this.warned.has(key(c)))
+    for (const c of fresh) this.warned.add(key(c))
+    const c = fresh[0]
+    const item = c && (this.items.get(refKey(c.first)) ?? this.items.get(refKey(c.second)))
+    if (item) {
+      this.tell('you', item, fresh.length === 1 ? c.smooth ? `Merge #${c.first.number} before #${c.second.number}` : `#${c.first.number} and #${c.second.number} will conflict` : `${fresh.length} pairs of your pull requests will conflict`,
+        fresh.length === 1 ? c.smooth ? `The other way round they conflict in ${naming(c.conflicts)}.` : `In ${naming(c.conflicts)}. Merge #${c.first.number} first. ${c.why}` : `The list says which to merge first. One of them: #${c.first.number} and #${c.second.number}.`)
+    }
+    this.touch()
   }
 
   private async refresh(ref: PullRef): Promise<Item> {
@@ -828,6 +867,7 @@ export class Relay {
   forget(): void {
     if (this.running.size) throw new Error('An agent is working. Wait for it, or stop it first')
     this.items.clear()
+    this.collisions = []
     this.login = null
     this.checkedAt = null
     this.trouble = null

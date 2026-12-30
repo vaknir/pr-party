@@ -5,7 +5,7 @@ import { mkdir } from 'node:fs/promises'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { claudeAgent } from './claude.ts'
 import { GitCheckouts, matchClone } from './checkout.ts'
-import { DEMO, LocalGitHub } from './demo.ts'
+import { DEMO, DEMO_OTHER, LocalGitHub } from './demo.ts'
 import { ghHosts, loginShellEnv, type Env } from './exec.ts'
 import { GhCli, type GitHub, type Pull } from './github.ts'
 import { listServers, McpClient, SignInNeeded, type Tool } from './mcp.ts'
@@ -225,6 +225,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (i.on !== true) return changed()
     const world = await demoWorld()
     await world.create({ ...DEMO, author: person })
+    await world.add({ ...DEMO_OTHER, author: 'omer' })
     await startDemo(world)
     changed()
   })

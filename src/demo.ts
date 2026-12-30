@@ -74,6 +74,15 @@ export class LocalGitHub {
     await this.git(this.origin, 'update-ref', `refs/heads/${branch}`, await this.git(dir, 'rev-parse', 'HEAD'))
     await this.git(this.origin, 'worktree', 'remove', '--force', dir)
   }
+  /** One more pull request, from its own branch. */
+  async add(input: { title: string; author: string; branch: string; change: Record<string, string>; from?: string }): Promise<PullRef> {
+    await this.pushTo(input.branch, input.change, input.from)
+    const number = this.data.pulls.length + 1
+    this.data.pulls.push({ number, title: input.title, body: '', author: input.author, branch: input.branch, requested: [], updated: ++this.data.seq, comments: [], reviews: [] })
+    await this.syncRefs()
+    await this.save()
+    return { repo: this.repo, number }
+  }
   async open(): Promise<boolean> {
     try { this.data = JSON.parse(await readFile(join(this.dir, 'github.json'), 'utf8')); return true } catch { return false }
   }
@@ -157,12 +166,19 @@ export class LocalGitHub {
       }),
       people: async () => [],
       editsComments: async () => true,
+      openPulls: async () => Promise.all(this.data.pulls.map(async (x) => { const p = await pull({ repo: this.repo, number: x.number }); return { ...p, draft: false } })),
       checks: async (p, sha = p.headSha) => this.ci(sha),
       checkLog: async (_p, check) => this.logs.get(check.name) ?? '',
       cancelRequest: (ref, who) => this.change(ref, (p) => { p.requested = p.requested.filter((x) => !sameLogin(x, who)) }),
       requestReview: (ref, who) => this.change(ref, (p) => { p.requested = [...new Set([...p.requested, who])] })
     }
   }
+}
+
+/** Somebody else's change to the same lines, to show how a collision looks. */
+export const DEMO_OTHER = {
+  branch: 'customer-currency', title: 'Charge in the customer\u2019s currency',
+  change: { 'src/pay.js': "import { charge as send } from './provider.js'\n\nexport async function pay(order, charge = send) {\n  return charge({ ...order, currency: order.customer.currency })\n}\n" }
 }
 
 /** A small change with a real bug in it: a retry that can charge a customer twice. */
