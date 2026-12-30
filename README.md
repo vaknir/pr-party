@@ -22,7 +22,7 @@ The trial makes a small project with a real bug in it and a pretend teammate cal
 
 ### Both of you
 
-In Orca, open Settings → Plugins, press **Turn on plugins**, then **Add plugin** → **From a Git URL…** and paste `https://github.com/vaknir/pr-relay#main`. Approve what Orca lists. While this repository is private, everyone who installs it has to be a collaborator on it.
+In Orca, open Settings → Plugins, press **Turn on plugins**, then **Add plugin** → **From a Git URL…** and paste `https://github.com/vaknir/pr-relay#main`. Approve what Orca lists.
 
 PR Relay uses the GitHub login that `gh` and Git already have on your computer. If one is missing or has expired, the panel says so, with the command that fixes it.
 
