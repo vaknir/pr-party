@@ -36,11 +36,11 @@ async function world(scripts: { nir?: Script; dana?: Script }, over: Partial<Set
       notify: (n) => notices.push(`${login}: ${n.title}`), changed: () => {}
     })
   }
-  const nir = await side('nir', 'dana')
-  const dana = await side('dana', 'nir')
+  const rebuild = async () => ({ nir: await side('nir', 'dana'), dana: await side('dana', 'nir') })
+  const { nir, dana } = await rebuild()
   const settle = async (rounds = 8) => { for (let i = 0; i < rounds; i++) for (const r of [nir, dana]) { await r.tick(); await r.idle() } }
   const state = () => parseComment(hub.find(ref).comments[0]!.body)!
-  return { hub, ref, nir, dana, settle, state, notices, requests, key: `${ref.repo}#${ref.number}` }
+  return { hub, ref, rebuild, nir, dana, settle, state, notices, requests, key: `${ref.repo}#${ref.number}` }
 }
 
 const finding = { severity: 'blocker', title: 'A retry can charge twice', detail: 'No key is sent.', file: 'src/pay.js', line: 9 }
@@ -169,4 +169,43 @@ test('the comment survives a round trip, and text in it cannot break out', async
   assert.doesNotMatch(visible, /<img|@everyone|\*\*bold/)
   assert.equal(parseComment(renderComment(s).replace('"round":1', '"round":"1"')), null)
   assert.equal(parseComment('<!-- pr-relay:v1 {bad} -->'), null)
+})
+
+test('the same commits can be sent again with another focus', async () => {
+  const w = await world({ dana: () => review([]) })
+  await w.nir.send(w.ref, 'dana', 'first')
+  await w.settle(2)
+  await w.nir.send(w.ref, 'dana', 'second')
+  await w.settle(2)
+  assert.equal(w.requests.length, 2)
+  assert.match(w.requests[1]!.r.prompt, /second/)
+})
+
+test('a teammate without the right to edit the comment passes the turn in their own', async () => {
+  const w = await world({
+    dana: (_r, n) => (n === 1 ? review([finding]) : review([], [{ id: 'r1-1', resolved: true, note: '' }])), nir: fixes
+  })
+  const update = w.hub.as
+  w.hub.as = (login) => {
+    const gh = update.call(w.hub, login)
+    return { ...gh, updateComment: async (ref, id, body) => {
+      if (w.hub.find(ref).comments.find((c) => c.id === id)!.author !== login) throw new Error('gh failed: Must have admin rights (HTTP 403)')
+      return gh.updateComment(ref, id, body)
+    } }
+  }
+  const sides = await w.rebuild()
+  await sides.nir.send(w.ref, 'dana', '')
+  for (let i = 0; i < 6; i++) for (const r of [sides.nir, sides.dana]) { await r.tick(); await r.idle() }
+  assert.deepEqual(w.hub.find(w.ref).comments.map((c) => c.author), ['nir', 'dana'])
+  assert.equal(sides.nir.snapshot().items[0]!.state!.turn, 'done')
+  assert.equal(sides.nir.snapshot().items[0]!.state!.round, 2)
+})
+
+test('a teammate GitHub refuses leaves nothing behind on the pull request', async () => {
+  const w = await world({})
+  const as = w.hub.as
+  w.hub.as = (login) => ({ ...as.call(w.hub, login), requestReview: async () => { throw new Error('gh failed: Reviews may only be requested from collaborators. (HTTP 422)') } })
+  const { nir } = await w.rebuild()
+  await assert.rejects(nir.send(w.ref, 'dana', ''), /Invite them/)
+  assert.equal(w.hub.find(w.ref).comments.length, 0)
 })

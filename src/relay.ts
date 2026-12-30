@@ -44,7 +44,6 @@ export type Item = {
   commentId: number | null
   commentAuthor: string
   state: RelayState | null
-  handled: string[]
   hold: Hold | null
   /** The person pressed Start: skip the checks that only guard automatic starts. */
   forced: boolean
@@ -191,18 +190,23 @@ export class Relay {
     const old = this.items.get(key)
     const item: Item = old ?? {
       key, repo: pull.repo, number: pull.number, title: '', url: '', author: '', updatedAt: '', pullState: 'open', headSha: '',
-      requested: [], commentId: null, commentAuthor: '', state: null, handled: [], hold: null, forced: false, pendingFocus: [], run: null
+      requested: [], commentId: null, commentAuthor: '', state: null, hold: null, forced: false, pendingFocus: [], run: null
     }
     const before = item.state
     Object.assign(item, {
       title: pull.title, url: pull.url, author: pull.author, updatedAt: pull.updatedAt, pullState: pull.state, headSha: pull.headSha, requested: pull.requested
     })
+    // GitHub can answer with an older copy of a comment we just changed.
+    const known = item.state && item.commentId !== null ? item.state : null
     let best: { id: number; author: string; state: RelayState } | null = null
     for (const c of await this.d.github.relayComments(pull)) {
       const state = this.trusted(c.author) ? parseComment(c.body) : null
       if (!state || !sameLogin(state.author, pull.author)) continue
       if (!best || state.updatedAt >= best.state.updatedAt) best = { id: c.id, author: c.author, state }
     }
+    // An agent started while we were reading: its run owns the state now.
+    if (this.running.has(key)) return item
+    if (best && known && best.state.updatedAt < known.updatedAt) return item
     item.state = best?.state ?? null
     item.commentId = best?.id ?? null
     item.commentAuthor = best?.author ?? ''
@@ -224,17 +228,15 @@ export class Relay {
   private jobFor(i: Item): Job | null {
     const s = i.state
     if (!s || i.pullState !== 'open') return null
-    if (s.turn === 'reviewer' && this.isMe(s.reviewer) && !this.isMe(i.author) && (i.forced || s.working || i.requested.some((r) => this.isMe(r)))) return 'review'
+    if (s.turn === 'reviewer' && this.isMe(s.reviewer) && !this.isMe(i.author) && (i.forced || s.working || s.round > 1 || i.requested.some((r) => this.isMe(r)))) return 'review'
     if (s.turn === 'author' && this.isMe(s.author)) return 'fix'
     return null
   }
-  private runKey(i: Item, job: Job): string { return `${job}:${i.state?.round}:${i.headSha}:${job === 'fix' ? i.state?.updatedAt : ''}` }
 
   private consider(i: Item): void {
     if (this.closed || this.running.has(i.key)) return
     const job = this.jobFor(i)
     if (!job) { if (i.hold) { i.hold = null; this.touch() } return }
-    if (i.handled.includes(this.runKey(i, job))) return
     if (i.hold && !i.forced) {
       const lifted = (i.hold.kind === 'manual' && this.settings.autoStart) || (i.hold.kind === 'limit' && !this.limitReached())
       if (!lifted) return
@@ -309,9 +311,12 @@ export class Relay {
 
   private async save(i: Item, state: RelayState): Promise<void> {
     // Always later than what it replaces, even when the two laptops' clocks disagree.
-    const last = Date.parse(state.updatedAt) || 0
-    state.updatedAt = new Date(Math.max(this.now(), last + 1)).toISOString()
+    const before = state.updatedAt
+    state.updatedAt = new Date(Math.max(this.now(), (Date.parse(before) || 0) + 1)).toISOString()
+    try { await this.write(i, state) } catch (e) { state.updatedAt = before; throw e }
     i.state = state
+  }
+  private async write(i: Item, state: RelayState): Promise<void> {
     const body = renderComment(state)
     if (i.commentId !== null) {
       try { return await this.d.github.updateComment(i, i.commentId, body) } catch (e) {
@@ -385,7 +390,6 @@ export class Relay {
     else state.turn = 'author'
 
     await this.postReview(pull, headSha, state, fresh, lines)
-    i.handled = [...i.handled, `review:${state.round}:${headSha}:`].slice(-20)
     await this.save(i, state)
     if (state.turn === 'done') this.tell('done', i, `Ready to merge: ${i.title}`, 'Your agent has nothing left to raise.')
     else if (state.turn === 'person') this.tell('you', i, `${this.isMe(state.ask!.who) ? 'Needs you' : `Needs ${state.ask!.who}`}: ${i.title}`, state.ask!.why)
@@ -414,11 +418,10 @@ export class Relay {
     const pull = await this.d.github.pull(i)
     if (!pull.headRepo || !sameLogin(pull.headRepo, pull.repo)) throw new Error('This pull request comes from a fork. PR Relay only pushes to branches of the same repository.')
     this.step(i, 'Getting a separate copy of the code')
-    const { dir, headSha } = await this.d.checkouts.open(pull, 'fix')
+    const { dir } = await this.d.checkouts.open(pull, 'fix')
     const open = state.findings.filter((f) => f.status === 'open')
     let result = await this.runAgent(i, { job: 'fix', dir, prompt: fixPrompt({ pull, state }), schema: FIX_SCHEMA })
     const command = this.settings.testCommand.trim()
-    const handled = [...i.handled, `fix:${state.round}:${headSha}:${state.updatedAt}`].slice(-20)
     if (command) {
       for (let attempt = 0; ; attempt++) {
         this.step(i, `Running ${command}`)
@@ -426,7 +429,6 @@ export class Relay {
         if (this.stopping.has(i.key)) throw new AgentError('stopped', 'Stopped')
         if (tests.ok) break
         if (attempt >= TEST_RETRIES) {
-          i.handled = handled
           return this.askPerson(i, state, state.author, `Tests still fail after ${TEST_RETRIES + 1} tries. Nothing was pushed; the changes are in ${state.author}'s separate copy.`)
         }
         this.step(i, 'Tests failed, trying again')
@@ -441,7 +443,6 @@ export class Relay {
     })
     this.step(i, 'Pushing the fix')
     const sha = await this.d.checkouts.commitAndPush(pull, dir, `${out.summary || 'Address review findings'}\n\nPR Relay, round ${state.round}`)
-    i.handled = handled
     state.tests = command ? 'passed' : 'not-run'
     if (sha) i.headSha = sha
     const mine = state.findings.filter((f) => open.some((o) => o.id === f.id))
@@ -461,7 +462,8 @@ export class Relay {
     Object.assign(state, { working: false, turn: 'reviewer', ask: null, round: state.round + 1 })
     state.maxRounds = Math.max(state.maxRounds, state.round)
     await this.save(i, state)
-    await this.d.github.requestReview(i, state.reviewer)
+    // From the second round on the comment alone passes the turn; the request only shows it on GitHub.
+    await this.d.github.requestReview(i, state.reviewer).catch(() => {})
   }
 
   // What the person can do from the panel.
@@ -476,11 +478,14 @@ export class Relay {
     if (this.running.has(i.key) || i.state?.working) throw new Error('An agent is working on it right now')
     const text = focus.trim().slice(0, 600)
     const state = newState({ author: i.author, reviewer, focus: text ? [{ by: this.login, text }] : [], now: i.state?.updatedAt ?? new Date(this.now()).toISOString() })
-    i.handled = []
     i.hold = null
     i.run = null
+    // First, so that a teammate GitHub refuses leaves no hand-off behind.
+    try { await this.d.github.requestReview(i, reviewer) } catch (e) {
+      if (!/collaborator|422|Not Found/i.test(errorText(e))) throw e
+      throw new Error(`GitHub does not accept ${reviewer} as a reviewer here. Invite them to the repository, and have them accept the invitation.`)
+    }
     await this.save(i, state)
-    await this.d.github.requestReview(i, reviewer)
     this.tell('info', i, `Sent to ${reviewer}`, i.title)
   }
 
@@ -495,7 +500,6 @@ export class Relay {
     const job = this.jobFor({ ...i, forced: true })
     if (!job) throw new Error('It is not your turn on this pull request')
     i.forced = true
-    i.handled = i.handled.filter((h) => h !== this.runKey(i, job))
     this.consider(i)
     if (!this.running.has(key)) throw new Error('Two agents are already working. This one starts after them.')
   }

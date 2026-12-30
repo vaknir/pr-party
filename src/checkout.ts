@@ -20,6 +20,7 @@ export class GitCheckouts implements Checkouts {
   private readonly root: string
   private readonly env: () => Promise<Env>
   private readonly findClone: (pull: Pull) => Promise<string | null>
+  private host = ''
   constructor(root: string, env: () => Promise<Env>, findClone: (pull: Pull) => Promise<string | null>) {
     this.root = root
     this.env = env
@@ -28,10 +29,17 @@ export class GitCheckouts implements Checkouts {
 
   // Git hooks are off: a pull request can contain hook scripts, and a checkout would run them.
   private async git(cwd: string, ...args: string[]): Promise<string> {
-    const { stdout } = await run('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args], {
+    const { stdout } = await run('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...this.credentials(), ...args], {
       cwd, env: await this.env(), timeoutMs: 180_000
     })
     return stdout.trim()
+  }
+
+  /** Over HTTPS, Git signs in as the account `gh` uses, whatever else is saved on this computer. */
+  private credentials(): string[] {
+    if (!this.host) return []
+    const key = `credential.https://${this.host}.helper`
+    return ['-c', `${key}=`, '-c', `${key}=!gh auth git-credential`]
   }
 
   /** The clone's own address for the repository, so SSH users keep using SSH. */
@@ -41,6 +49,7 @@ export class GitCheckouts implements Checkouts {
   }
 
   private async clone(pull: Pull): Promise<string> {
+    this.host = /^https:\/\/([\w.-]+(?::\d+)?)\//.exec(pull.cloneUrl)?.[1] ?? ''
     const known = await this.findClone(pull)
     if (known) return known
     const dir = join(this.root, 'repos', pull.repo.replace('/', '__'))
@@ -54,8 +63,16 @@ export class GitCheckouts implements Checkouts {
   async open(pull: Pull, role: 'review' | 'fix'): Promise<Checkout> {
     const clone = await this.clone(pull)
     const dir = join(this.root, 'work', `${pull.repo.replace('/', '__')}-${pull.number}-${role}`)
-    await this.git(clone, 'fetch', '--no-tags', await this.remote(clone, pull), `+refs/pull/${pull.number}/head:refs/pr-relay/${pull.number}`)
-    const headSha = await this.git(clone, 'rev-parse', `refs/pr-relay/${pull.number}`)
+    const remote = await this.remote(clone, pull)
+    let headSha = ''
+    // Right after a push GitHub can still serve the older commit; reviewing that would be wrong.
+    for (let attempt = 0; ; attempt++) {
+      await this.git(clone, 'fetch', '--no-tags', remote, `+refs/pull/${pull.number}/head:refs/pr-relay/${pull.number}`)
+      headSha = await this.git(clone, 'rev-parse', `refs/pr-relay/${pull.number}`)
+      if (headSha === pull.headSha || (await this.git(clone, 'merge-base', '--is-ancestor', pull.headSha, headSha).then(() => true, () => false))) break
+      if (attempt === 4) throw new Error('GitHub does not serve the newest commit yet. Try again in a minute.')
+      await new Promise((done) => setTimeout(done, 2000))
+    }
     if (await exists(join(dir, '.git'))) {
       await this.git(dir, 'reset', '--hard', headSha)
       await this.git(dir, 'clean', '-fd')

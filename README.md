@@ -20,13 +20,40 @@ The trial makes a small project with a real bug in it and a pretend teammate cal
 
 ## Use it with a teammate
 
-Both of you need the plugin, Claude Code, and `gh` signed in (`gh auth login`). Add each other's GitHub login under Teammates. Then press Send, choose the pull request, and say what deserves extra attention.
+### Both of you
+
+1. Sign in to GitHub in a terminal, each with your own account: `gh auth login`, then `gh auth setup-git`.
+2. In Orca, open Settings → Plugins, press **Turn on plugins**, then **Add plugin** → **From a Git URL…** and paste `https://github.com/vaknir/pr-relay`. Approve what Orca lists. While this repository is private, everyone who installs it has to be a collaborator on it.
+3. Open PR Relay in the right sidebar and press the arrow, **Send a pull request**. Under **Teammate**, type the other person's GitHub login and press **Add**. Both of you do this: an agent only starts for people on its owner's list.
+
+Both of you need write access to the repository the pull request is in, and have to accept GitHub's invitation first.
+
+### A first test
+
+One of you makes a small private repository with the trial's bug in it, from a clone of PR Relay (needs Node 22.18 or later):
+
+```sh
+node dev/test-repo.mjs ~/relay-test
+cd ~/relay-test
+gh repo create relay-test --private --source . --push
+git push -u origin retry-payments
+gh pr create --head retry-payments --fill
+```
+
+Invite the other person under Settings → Collaborators on GitHub. When they have accepted:
+
+1. **Author:** open **Send a pull request**, choose "Retry failed card payments", choose your teammate, write what deserves extra attention, press **Send to …**. A pull request you just opened can take a minute to appear; the round arrow on the first page checks now.
+2. **Reviewer:** nothing to do. Within a minute or two the card says "Your agent is reviewing". Orca has to be running.
+3. **Author:** when the review is in, your agent fixes, commits and pushes by itself, and the turn goes back.
+4. Both of you see "Ready for … to merge", or "Your call" if the agents need a person.
+
+### On every pull request
 
 | | |
 | --- | --- |
 | Before | Add a focus note, such as "never charge twice". A `REVIEW.md` on the base branch adds your team's own rules. |
-| During | Follow the agent live. Type under **Also check…** and it becomes the agent's next step. |
-| After | See what was checked and what was not. **Open in Claude Code** resumes the agent's own session. |
+| During | Follow your own agent live. Type under **Also check…** and it becomes the agent's next step. |
+| After | See what was checked and what was not. **Open in Claude Code** resumes your agent's own session. |
 
 Starting by itself, tests to run before a push, runs per day, the model and the GitHub host are in Orca's settings for the plugin.
 
