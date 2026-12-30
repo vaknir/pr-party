@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { AgentError, type Agent, type RunRequest } from '../src/claude.ts'
+import { GitCheckouts } from '../src/checkout.ts'
+import { DEMO, LocalGitHub } from '../src/demo.ts'
+import type { Env } from '../src/exec.ts'
+import { Relay, type Settings } from '../src/relay.ts'
+import { parseComment, renderComment } from '../src/state.ts'
+
+const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' } as Env
+type Script = (r: RunRequest, call: number) => Promise<unknown> | unknown
+
+async function world(scripts: { nir?: Script; dana?: Script }, over: Partial<Settings> = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'relay-'))
+  const hub = new LocalGitHub(join(root, 'github'), env)
+  const ref = await hub.create({ ...DEMO, author: 'nir' })
+  const notices: string[] = []
+  const requests: { who: string; r: RunRequest }[] = []
+  const side = async (login: 'nir' | 'dana', mate: string) => {
+    let calls = 0
+    const agent: Agent = (r, hooks) => {
+      requests.push({ who: login, r })
+      hooks.onSession(`session-${login}`)
+      const done = (async () => ({ sessionId: `session-${login}`, output: await scripts[login]!(r, ++calls), filesRead: ['src/pay.js'] }))()
+      return { done, steer: () => true, stop: () => {} }
+    }
+    const kept = new Map<string, unknown>()
+    await mkdir(join(root, login), { recursive: true })
+    return new Relay({
+      github: hub.as(login), agent, env: async () => env, checkouts: new GitCheckouts(join(root, login), async () => env, async () => null),
+      store: { get: async (k) => kept.get(k), set: async (k, v) => void kept.set(k, v) },
+      settings: async () => ({ team: [mate], autoStart: true, notifyStart: true, dailyRuns: 20, testCommand: '', model: '', ...over }),
+      notify: (n) => notices.push(`${login}: ${n.title}`), changed: () => {}
+    })
+  }
+  const nir = await side('nir', 'dana')
+  const dana = await side('dana', 'nir')
+  const settle = async (rounds = 8) => { for (let i = 0; i < rounds; i++) for (const r of [nir, dana]) { await r.tick(); await r.idle() } }
+  const state = () => parseComment(hub.find(ref).comments[0]!.body)!
+  return { hub, ref, nir, dana, settle, state, notices, requests, key: `${ref.repo}#${ref.number}` }
+}
+
+const finding = { severity: 'blocker', title: 'A retry can charge twice', detail: 'No key is sent.', file: 'src/pay.js', line: 9 }
+const review = (findings: unknown[], earlier: unknown[] = []) => ({ summary: 'Looked.', checked: ['retry loop'], notChecked: ['the provider'], findings, earlier })
+const fixes = async (r: RunRequest) => {
+  const f = join(r.cwd, 'src/pay.js')
+  await writeFile(f, (await readFile(f, 'utf8')).replace('charge(order)', 'charge(order, { idempotencyKey: order.id })'))
+  return { summary: 'Send one key for all attempts', findings: [{ id: 'r1-1', action: 'fixed', reply: 'One key per order.' }] }
+}
+
+test('a full round between two people ends with a pull request that is ready', async () => {
+  const w = await world({
+    dana: (_r, n) => (n === 1 ? review([finding]) : review([], [{ id: 'r1-1', resolved: true, note: 'Same key every time.' }])),
+    nir: fixes
+  }, { testCommand: 'node --test' })
+  await w.nir.send(w.ref, 'dana', 'never charge twice')
+  await w.settle()
+  const s = w.state()
+  assert.equal(s.turn, 'done')
+  assert.equal(s.round, 2)
+  assert.equal(s.findings[0]!.status, 'fixed')
+  assert.equal(s.tests, 'passed')
+  const p = w.hub.find(w.ref)
+  assert.equal(p.reviews.length, 2)
+  assert.deepEqual(p.reviews[0]!.comments.map((c) => [c.path, c.line]), [['src/pay.js', 9]])
+  assert.match(await w.hub.as('nir').diff(w.ref), /idempotencyKey: order\.id/)
+  assert.deepEqual(w.requests.map((x) => `${x.who} ${x.r.job}`), ['dana review', 'nir fix', 'dana review'])
+  assert.match(w.requests[0]!.r.prompt, /never charge twice/)
+  assert.ok(w.notices.some((n) => n.startsWith('nir:') && /ready to merge/.test(n)))
+  assert.ok(s.notChecked.some((n) => /never opened: test\/pay\.test\.js/.test(n)))
+})
+
+test('three rounds without agreement ask the author', async () => {
+  const w = await world({
+    dana: (_r, n) => review([{ ...finding, title: `Problem ${n}` }], n > 1 ? [{ id: `r${n - 1}-1`, resolved: true, note: '' }] : []),
+    nir: async (r, n) => {
+      await writeFile(join(r.cwd, 'note.txt'), String(n))
+      return { summary: 'x', findings: [{ id: `r${n}-1`, action: 'fixed', reply: 'ok' }] }
+    }
+  })
+  await w.nir.send(w.ref, 'dana', '')
+  await w.settle()
+  assert.equal(w.state().turn, 'person')
+  assert.equal(w.state().round, 3)
+  assert.equal(w.state().ask!.who, 'nir')
+  assert.equal(w.requests.length, 5)
+})
+
+test('a disagreement stops the loop, and a person can settle it', async () => {
+  const w = await world({
+    dana: (_r, n) => (n === 1 ? review([finding]) : review([])),
+    nir: () => ({ summary: '', findings: [{ id: 'r1-1', action: 'disagree', reply: 'The provider removes duplicates.' }] })
+  })
+  await w.nir.send(w.ref, 'dana', '')
+  await w.settle(4)
+  assert.equal(w.state().turn, 'person')
+  assert.equal(w.state().ask!.who, 'dana')
+  const runs = w.requests.length
+  await w.dana.decide(w.key, 'done', '')
+  await w.settle(2)
+  assert.equal(w.state().turn, 'done')
+  assert.equal(w.requests.length, runs)
+})
+
+test('failing tests are retried, then nothing is pushed and a person is asked', async () => {
+  const w = await world({ dana: () => review([finding]), nir: fixes }, { testCommand: 'echo broken; exit 1' })
+  const before = (await w.hub.as('nir').pull(w.ref)).headSha
+  await w.nir.send(w.ref, 'dana', '')
+  await w.settle(4)
+  assert.equal((await w.hub.as('nir').pull(w.ref)).headSha, before)
+  assert.match(w.state().ask!.why, /Tests still fail/)
+  const nirRuns = w.requests.filter((x) => x.who === 'nir')
+  assert.equal(nirRuns.length, 3)
+  assert.match(nirRuns[1]!.r.prompt, /broken/)
+  assert.equal(nirRuns[1]!.r.resume, 'session-nir')
+})
+
+test('a hand-off changed by a stranger never starts an agent by itself', async () => {
+  const w = await world({ dana: () => review([]) })
+  await w.nir.send(w.ref, 'dana', '')
+  await w.hub.change(w.ref, (p) => { p.comments[0]!.editor = 'mallory' })
+  await w.settle(3)
+  assert.equal(w.requests.length, 0)
+  assert.equal(w.dana.snapshot().items[0]!.hold!.kind, 'trust')
+  w.dana.start(w.key)
+  await w.dana.idle()
+  assert.equal(w.requests.length, 1)
+})
+
+test('a comment written by somebody off the team is ignored', async () => {
+  const w = await world({ dana: () => review([]) })
+  await w.nir.send(w.ref, 'dana', '')
+  await w.hub.change(w.ref, (p) => { p.comments[0]!.author = 'mallory' })
+  await w.settle(3)
+  assert.equal(w.requests.length, 0)
+})
+
+test('an expired login waits for the person and says so once', async () => {
+  const w = await world({ dana: () => { throw new AgentError('login', 'Please run /login') } })
+  await w.nir.send(w.ref, 'dana', '')
+  await w.settle(4)
+  assert.equal(w.requests.length, 1)
+  assert.equal(w.dana.snapshot().items[0]!.hold!.kind, 'login')
+  assert.equal(w.state().working, false)
+  assert.equal(w.notices.filter((n) => /sign in/.test(n)).length, 1)
+})
+
+test('automatic start off, and the daily limit, both wait for a press', async () => {
+  for (const over of [{ autoStart: false }, { dailyRuns: 0 }]) {
+    const w = await world({ dana: () => review([]) }, over)
+    await w.nir.send(w.ref, 'dana', '')
+    await w.settle(3)
+    assert.equal(w.requests.length, 0)
+    w.dana.start(w.key)
+    await w.dana.idle()
+    assert.equal(w.state().turn, 'done')
+  }
+})
+
+test('the comment survives a round trip, and text in it cannot break out', async () => {
+  const w = await world({})
+  await w.nir.send(w.ref, 'dana', 'x --> <img src=1> @everyone **bold**')
+  const s = w.state()
+  assert.equal(s.focus[0]!.text, 'x --> <img src=1> @everyone **bold**')
+  const visible = renderComment(s).split(' -->').slice(1).join(' -->')
+  assert.doesNotMatch(visible, /<img|@everyone|\*\*bold/)
+  assert.equal(parseComment(renderComment(s).replace('"round":1', '"round":"1"')), null)
+  assert.equal(parseComment('<!-- pr-relay:v1 {bad} -->'), null)
+})

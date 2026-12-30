@@ -1,0 +1,285 @@
+// Draws what the worker knows. Everything from a pull request is set as text, never as HTML.
+const orca = window.orca
+const ui = { view: 'real', page: 'list', key: null, data: null, draft: {}, seen: Date.now(), busy: false }
+try { Object.assign(ui, JSON.parse(sessionStorage.getItem('ui') ?? '{}')) } catch { /* a fresh start */ }
+
+// --- a very small renderer: builds elements, then moves the changes into the page, so inputs
+// keep their text and animations keep running
+const SVG = 'http://www.w3.org/2000/svg'
+function h(tag, props = {}, ...kids) {
+  const el = tag === 'svg' || tag === 'path' ? document.createElementNS(SVG, tag) : document.createElement(tag)
+  for (const [k, v] of Object.entries(props ?? {})) {
+    if (k.startsWith('on')) (el.__on ??= {})[k.slice(2)] = v
+    else if (v === true) el.setAttribute(k, '')
+    else if (v !== false && v != null) el.setAttribute(k, v)
+  }
+  for (const kid of kids.flat(9)) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(String(kid)))
+  listen(el)
+  return el
+}
+function listen(el) {
+  for (const type of Object.keys(el.__on ?? {})) {
+    if ((el.__has ??= new Set()).has(type)) continue
+    el.__has.add(type)
+    el.addEventListener(type, (e) => el.__on?.[type]?.(e))
+  }
+}
+function morph(from, to) {
+  if (from.nodeType !== to.nodeType || from.nodeName !== to.nodeName || from.getAttribute?.('data-id') !== to.getAttribute?.('data-id')) return from.replaceWith(to)
+  if (from.nodeType === 3) { if (from.data !== to.data) from.data = to.data; return }
+  for (const { name } of [...from.attributes]) if (!to.hasAttribute(name) && !(name === 'open' && from.nodeName === 'DETAILS')) from.removeAttribute(name)
+  for (const { name, value } of to.attributes) if (from.getAttribute(name) !== value) from.setAttribute(name, value)
+  from.__on = to.__on
+  listen(from)
+  const next = [...to.childNodes]
+  const now = [...from.childNodes]
+  next.forEach((n, i) => (now[i] ? morph(now[i], n) : from.append(n)))
+  now.slice(next.length).forEach((n) => n.remove())
+}
+
+const PATHS = {
+  back: 'M15 5l-7 7 7 7', bell: 'M6 9a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7M10 20a2 2 0 0 0 4 0', send: 'M5 12h14M13 6l6 6-6 6',
+  check: 'M5 12.5l4.5 4.5L19 7.5', ring: 'M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14', out: 'M9 6h9v9M18 6L7 17', refresh: 'M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6',
+  read: 'M6 4h8l4 4v12H6zM14 4v4h4', search: 'M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12M20 20l-4.7-4.7', edit: 'M4 20l1-4L16 5l3 3L8 19z', say: 'M5 6h14v9H11l-4 4v-4H5z', you: 'M12 5v14M5 12h14', step: 'M12 7v5l3 2M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16'
+}
+const icon = (name, size = 16) => h('svg', { viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.9, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }, h('path', { d: PATHS[name] }))
+
+// --- words
+const same = (a, b) => (a ?? '').toLowerCase() === (b ?? '').toLowerCase()
+const me = () => ui.data?.me ?? ''
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1)
+const agentOf = (login) => (same(login, me()) ? 'Your agent' : `${cap(login)}'s agent`)
+const nameOf = (login) => (same(login, me()) ? 'You' : cap(login))
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`
+function ago(t) {
+  const s = Math.max(0, (Date.now() - t) / 1000)
+  if (s < 60) return 'now'
+  if (s < 3600) return `${Math.floor(s / 60)} min`
+  if (s < 86400) return `${Math.floor(s / 3600)} h`
+  return plural(Math.floor(s / 86400), 'day')
+}
+const live = (i) => i.run && !i.run.endedAt
+const asksMe = (i) => i.state?.turn === 'person' && (same(i.state.ask?.who, me()))
+const lastStep = (i) => i.run?.activity.at(-1)
+const stepText = (a) => ({ read: `Reading ${a.text}`, search: `Searching ${a.text}`, edit: `Editing ${a.text}`, you: `You asked: ${a.text}` })[a.kind] ?? a.text
+
+function groupOf(i) {
+  if (i.hold || asksMe(i)) return 'you'
+  if (live(i) || i.state.working) return 'working'
+  if (i.state.turn === 'done') return 'done'
+  return 'waiting'
+}
+function headline(i) {
+  const s = i.state
+  if (i.hold) return i.hold.kind === 'login' ? 'Claude Code needs you to sign in' : i.hold.kind === 'stopped' ? 'You stopped your agent' : i.hold.kind === 'error' ? 'Your agent could not finish' : 'Your turn to start'
+  if (s.turn === 'done') return s.reviewedSha && i.headSha !== s.reviewedSha ? 'New commits since the review' : 'Ready for you to merge'.replace('you', same(s.author, me()) ? 'you' : cap(s.author))
+  if (s.turn === 'person') return asksMe(i) ? 'Your call' : `Waiting for ${cap(s.ask.who)} to decide`
+  const who = s.turn === 'reviewer' ? s.reviewer : s.author
+  const verb = s.turn === 'reviewer' ? 'review' : 'fix'
+  if (live(i) || s.working) return `${agentOf(who)} is ${verb}ing`
+  return same(who, me()) ? 'Your agent is up next' : `Waiting for ${cap(who)}'s agent to ${verb}`
+}
+const holder = (s) => (s.turn === 'reviewer' ? s.reviewer : s.turn === 'author' ? s.author : s.turn === 'person' ? s.ask.who : null)
+
+// --- parts
+const initials = (login) => login.slice(0, 2).toUpperCase()
+function track(i, big) {
+  const s = i.state
+  const at = holder(s)
+  const right = at && same(at, s.reviewer)
+  const cls = ['track', big && 'big', right && 'at-right', (live(i) || s.working) && 'working', s.turn === 'done' && 'finished'].filter(Boolean).join(' ')
+  const person = (login) => h('span', { class: `who${same(at, login) ? ' on' : ''}` }, initials(login))
+  return h('div', { class: cls, role: 'img', 'aria-label': headline(i) }, person(s.author), h('span', { class: 'lane' }, h('span', { class: 'baton' })), person(s.reviewer))
+}
+const button = (label, onclick, cls = '', extra = {}) => h('button', { class: `btn ${cls}`, type: 'button', onclick, ...extra }, label)
+
+function card(i) {
+  const step = live(i) && lastStep(i)
+  return h('button', { class: 'card', type: 'button', 'data-id': i.key, onclick: () => go('one', i.key) },
+    h('h3', {}, i.title), h('span', { class: 'mono soft' }, i.key), track(i),
+    h('div', { class: 'status' }, h('span', {}, step && step.kind !== 'say' ? stepText(step) : headline(i)), h('time', { class: 'soft' }, ago(Date.parse(i.state.updatedAt)))))
+}
+
+function listPage(d) {
+  const items = d.items.filter((i) => i.state && i.pullState === 'open')
+  const groups = [['you', 'Needs you'], ['working', 'Agents working'], ['waiting', 'Waiting'], ['done', 'Ready to merge']]
+  if (!items.length) return emptyPage(d)
+  return h('main', { class: 'page', 'data-id': `list-${ui.view}` }, groups.map(([id, title]) => {
+    const rows = items.filter((i) => groupOf(i) === id)
+    return rows.length > 0 && h('section', { class: `group ${id}`, 'data-id': id }, h('h2', {}, title), rows.map(card))
+  }), d.demo && ui.view === 'you' && h('div', { class: 'alone' }, button('End the trial', () => act('demo', { on: false }).then(() => view('real')), 'small')))
+}
+function emptyPage(d) {
+  const track0 = h('div', { class: 'track at-right working', 'aria-hidden': 'true' }, h('span', { class: 'who' }, 'A'), h('span', { class: 'lane' }, h('span', { class: 'baton' })), h('span', { class: 'who' }, 'B'))
+  return h('main', { class: 'page', 'data-id': `empty-${ui.view}` },
+    h('div', { class: 'empty' }, track0, h('h2', {}, 'Hand a pull request to a teammate\u2019s agent'),
+      h('p', {}, 'It reviews, yours fixes, and you both see whose turn it is. A person always merges.'),
+      ui.view !== 'dana' && button('Send a pull request', () => go('send'), 'go')),
+    ui.view === 'real' && h('div', { class: 'alone' }, h('b', {}, 'Try it alone first'),
+      h('p', {}, 'A made-up project with a real bug, and a pretend teammate called Dana. Both sides run your own Claude Code, about three short runs. Nothing goes to GitHub.'),
+      button(ui.busy === 'demo' ? 'Setting up…' : 'Start the trial', () => act('demo', { on: true }).then((ok) => ok && view('you')), 'small', { disabled: ui.busy === 'demo' })))
+}
+
+function livePart(i) {
+  const rows = (i.run?.activity ?? []).slice(live(i) ? -5 : -4)
+  if (!live(i)) return null
+  return h('div', { class: 'live now' }, h('ul', {}, rows.length ? rows.map((a) => h('li', { class: a.kind }, icon(a.kind, 15), h('span', { class: 'txt' }, stepText(a)))) : h('li', {}, icon('step', 15), h('span', { class: 'txt' }, 'Starting'))))
+}
+function askBox(i, placeholder, label) {
+  const key = `steer:${i.key}`
+  const submit = async (e) => {
+    e.preventDefault()
+    const text = ui.draft[key]?.trim()
+    if (!text) return
+    const when = await act('steer', { key: i.key, text }, true)
+    if (when === null) return
+    ui.draft[key] = ''
+    e.target.querySelector('input').value = ''
+    if (when === 'next') toast({ tone: 'info', title: 'Noted for your agent\u2019s next turn', body: text })
+  }
+  return h('form', { class: 'ask', onsubmit: submit }, h('input', { 'aria-label': label, placeholder, maxlength: 600, oninput: (e) => { ui.draft[key] = e.target.value } }), h('button', { class: 'btn small', type: 'submit' }, 'Add'))
+}
+
+function decision(i) {
+  const s = i.state
+  const key = `note:${i.key}`
+  const choose = (choice) => act('decide', { key: i.key, choice, note: ui.draft[key] ?? '' }).then((ok) => { if (ok) ui.draft[key] = '' })
+  const unsettled = s.findings.some((f) => f.status !== 'fixed')
+  return [
+    h('div', { class: 'ask' }, h('input', { 'aria-label': 'Note for the agent', placeholder: 'Add a note for the agent (optional)', maxlength: 600, oninput: (e) => { ui.draft[key] = e.target.value } })),
+    h('div', { class: 'row' }, unsettled && button('Fix it', () => choose('fix'), 'go'), button('Review again', () => choose('review')), button('Accept as it is', () => choose('done')))
+  ]
+}
+
+function onePage(d) {
+  const i = d.items.find((x) => x.key === ui.key)
+  if (!i?.state) return h('main', { class: 'page' }, h('div', { class: 'empty' }, h('h2', {}, 'This pull request has left the relay'), h('p', {}, 'It was merged, closed, or its status comment was removed.'), button('Back to the list', () => go('list'))))
+  const s = i.state
+  const mine = same(s.author, me())
+  const later = !live(i) && s.turn !== 'done' && s.turn !== 'person' && !i.hold
+  const sub = i.hold ? i.hold.text : s.turn === 'person' ? s.ask.why : s.turn === 'done' && s.reviewedSha && i.headSha !== s.reviewedSha ? 'The last review did not see them.' : s.summary
+  const open = s.findings.filter((f) => f.status !== 'fixed').length
+  const list = (items, cls, mark) => h('ul', { class: `ticks ${cls}` }, items.map((t) => h('li', {}, icon(mark, 16), h('span', {}, t))))
+  return h('main', { class: 'page', 'data-id': i.key },
+    h('div', { class: 'head' }, h('h2', {}, i.title)),
+    h('section', { class: `stage ${i.hold || asksMe(i) ? 'you' : s.turn === 'done' ? 'finished' : ''}` },
+      track(i, true),
+      h('div', { class: 'names' }, h('div', {}, h('b', {}, nameOf(s.author)), h('div', { class: 'soft' }, 'author')), h('div', { class: 'rounds' }, `Round ${s.round} of ${s.maxRounds}`), h('div', {}, h('b', {}, nameOf(s.reviewer)), h('div', { class: 'soft' }, 'reviewer'))),
+      h('p', { class: 'say' }, headline(i)), sub && !live(i) && h('p', {}, sub),
+      livePart(i),
+      live(i) && askBox(i, 'Also check…', 'Something else the agent should look at'),
+      later && askBox(i, 'Add something for your agent\u2019s next turn', 'Something for your agent\u2019s next turn'),
+      asksMe(i) && !live(i) && decision(i),
+      h('div', { class: 'row' },
+        i.hold && button(i.hold.kind === 'error' || i.hold.kind === 'login' || i.hold.kind === 'stopped' ? 'Try again' : 'Start my agent', () => act('start', { key: i.key }), 'go'),
+        s.turn === 'done' && button('Open the pull request', () => orca.shell?.openExternal(i.url), 'main'),
+        s.turn === 'done' && mine && i.headSha !== s.reviewedSha && button('Send again', () => { ui.draft.pr = i.key; ui.draft.to = s.reviewer; go('send') }),
+        live(i) && button('Stop', () => act('stop', { key: i.key }), 'small'),
+        !live(i) && i.run?.sessionId && button('Open in Claude Code', () => act('open-session', { key: i.key }), 'small'))),
+    s.focus.length > 0 && h('section', { class: 'part focus' }, h('h3', {}, 'Asked to focus on'), h('ul', {}, s.focus.map((f) => h('li', {}, f.text, ' ', h('span', { class: 'soft' }, nameOf(f.by)))))),
+    s.findings.length > 0 && h('section', { class: 'part' }, h('h3', {}, 'Findings', h('span', { class: 'soft' }, open ? `${open} open` : 'all settled')), s.findings.map(finding)),
+    s.checked.length > 0 && h('section', { class: 'part' }, h('h3', {}, 'Checked'), list(s.checked, '', 'check')),
+    s.notChecked.length > 0 && h('section', { class: 'part' }, h('h3', {}, 'Not checked'), list(s.notChecked, 'not', 'ring')))
+}
+function finding(f) {
+  const label = { open: { blocker: 'Blocker', major: 'Major', minor: 'Minor' }[f.severity], fixed: 'Fixed', disputed: 'Disputed' }[f.status]
+  return h('details', { class: 'finding', 'data-id': f.id }, h('summary', {}, h('b', {}, f.title), h('span', { class: `tag ${f.status}` }, label), f.file && h('span', { class: 'mono' }, f.file + (f.line ? `:${f.line}` : ''))),
+    h('div', { class: 'body' }, h('p', {}, f.detail), f.reply && h('p', { class: 'reply' }, f.reply)))
+}
+
+function sendPage(d) {
+  const mine = d.items.filter((i) => same(i.author, me()) && i.pullState === 'open' && (!i.state || i.state.turn === 'done'))
+  const team = d.settings.team.filter((t) => !same(t, me()))
+  if (!mine.some((i) => i.key === ui.draft.pr)) ui.draft.pr = mine[0]?.key
+  if (!team.includes(ui.draft.to)) ui.draft.to = team[0]
+  const set = (k, v) => () => { ui.draft[k] = v; draw() }
+  const send = async () => {
+    const pr = mine.find((i) => i.key === ui.draft.pr)
+    if (await act('send', { repo: pr.repo, number: pr.number, reviewer: ui.draft.to, focus: ui.draft.focus ?? '' })) { ui.draft.focus = ''; go('one', pr.key) }
+  }
+  return h('main', { class: 'page', 'data-id': 'send' },
+    h('div', { class: 'field', style: 'margin-top:4px' }, h('div', { class: 'label' }, 'Pull request'),
+      mine.length ? h('div', { class: 'pick' }, mine.map((i) => h('button', { type: 'button', 'aria-pressed': String(i.key === ui.draft.pr), onclick: set('pr', i.key) }, h('b', {}, i.title), h('span', { class: 'mono soft' }, i.key))))
+        : h('p', { class: 'soft' }, d.trouble ? 'PR Relay could not read your pull requests from GitHub.' : 'You have no open pull request that is free to send.')),
+    h('div', { class: 'field' }, h('div', { class: 'label' }, 'Teammate'),
+      team.length > 0 && h('div', { class: 'chips' }, team.map((t) => h('button', { type: 'button', 'aria-pressed': String(t === ui.draft.to), onclick: set('to', t) }, h('span', { class: 'who' }, initials(t)), cap(t)))),
+      ui.view === 'real' && h('form', { class: 'ask', style: team.length ? '' : 'margin-top:0', onsubmit: (e) => { e.preventDefault(); const el = e.target.querySelector('input'); const v = el.value.trim(); if (v) act('team', { team: [...team, v].join(', ') }).then((ok) => { if (ok) { el.value = ''; ui.draft.to = v; refresh() } }) } },
+        h('input', { 'aria-label': 'GitHub login of a teammate', placeholder: 'GitHub login of a teammate' }), h('button', { class: 'btn small', type: 'submit' }, 'Add')),
+      ui.view === 'real' && h('p', { class: 'hint' }, 'They need PR Relay too, with your login on their list. Only people on your list can start your agent.')),
+    h('div', { class: 'field' }, h('label', { for: 'focus' }, 'Pay extra attention to'),
+      h('textarea', { id: 'focus', rows: 3, maxlength: 600, placeholder: 'For example: a customer must never be charged twice', oninput: (e) => { ui.draft.focus = e.target.value } })),
+    h('div', { class: 'field' }, button(ui.busy === 'send' ? 'Sending…' : `Send${ui.draft.to ? ` to ${cap(ui.draft.to)}` : ''}`, send, 'go', { disabled: !mine.length || !team.length || ui.busy === 'send' })))
+}
+
+const newsPage = (d) => h('main', { class: 'page', 'data-id': 'news' }, d.notices.length
+  ? [d.notices.map((n) => h('button', { class: `note ${n.tone}`, type: 'button', onclick: () => go('one', n.key) }, h('i'), h('b', {}, n.title), h('span', { class: 'soft' }, ago(n.at)), h('p', {}, n.body))), h('div', { class: 'field' }, button('Clear all', () => act('clear-notices'), 'small'))]
+  : h('div', { class: 'empty' }, h('h2', {}, 'No news yet'), h('p', {}, 'You will see here when an agent starts, finishes, or needs you.')))
+
+function draw() {
+  const d = ui.data
+  const app = document.getElementById('app')
+  try { sessionStorage.setItem('ui', JSON.stringify({ view: ui.view, page: ui.page, key: ui.key, draft: ui.draft, seen: ui.seen })) } catch { /* private storage off */ }
+  if (!d) return
+  const top = ui.page === 'list'
+  const fresh = d.notices.some((n) => n.at > ui.seen)
+  const title = { send: 'Send a pull request', news: 'What happened' }[ui.page]
+  const next = h('div', { id: 'app' },
+    h('header', { class: 'bar' },
+      !top && h('button', { class: 'icon back', type: 'button', 'aria-label': 'Back', onclick: () => go('list') }, icon('back', 18)),
+      ui.page === 'one' ? h('span', { class: 'where mono soft' }, ui.key) : h('h1', {}, title ?? 'PR Relay'),
+      ui.page === 'one' && h('button', { class: 'icon', type: 'button', 'aria-label': 'Open on GitHub', title: 'Open on GitHub', onclick: () => { const i = d.items.find((x) => x.key === ui.key); if (i) orca.shell?.openExternal(i.url) } }, icon('out')),
+      top && h('button', { class: 'icon', type: 'button', 'aria-label': 'Check now', title: 'Check now', onclick: () => act('check') }, icon('refresh')),
+      top && h('button', { class: 'icon', type: 'button', 'aria-label': fresh ? 'What happened, new' : 'What happened', title: 'What happened', onclick: () => { ui.seen = Date.now(); go('news') } }, icon('bell'), fresh && h('span', { class: 'dot' })),
+      top && ui.view !== 'dana' && h('button', { class: 'icon', type: 'button', 'aria-label': 'Send a pull request', title: 'Send a pull request', onclick: () => go('send') }, icon('send'))),
+    d.demo && h('div', { class: 'demo' }, h('span', {}, 'Trial'), h('div', { class: 'seg' }, [['you', 'You'], ['dana', 'Dana'], ['real', 'GitHub']].map(([v, label]) => h('button', { type: 'button', 'aria-pressed': String(ui.view === v), onclick: () => view(v) }, label)))),
+    d.trouble && h('div', { class: 'trouble', role: 'alert' }, h('b', {}, 'GitHub could not be read'), d.trouble),
+    { list: listPage, one: onePage, send: sendPage, news: newsPage }[ui.page](d))
+  morph(app, next)
+  const focus = document.getElementById('focus')
+  if (focus && focus.value === '' && ui.draft.focus) focus.value = ui.draft.focus
+}
+
+// --- talking to the worker
+function go(page, key = null) { ui.page = page; ui.key = key; draw(); scrollTo(0, 0) }
+function view(v) { ui.view = v; ui.page = 'list'; ui.data = null; return refresh() }
+async function act(name, input = {}, wantValue = false) {
+  ui.busy = name
+  draw()
+  try {
+    const out = await orca.plugin.request(name, { view: ui.view, ...input }, { timeoutMs: 60000 })
+    return wantValue ? out : true
+  } catch (e) {
+    toast({ tone: 'trouble', title: 'That did not work', body: e.message })
+    return wantValue ? null : false
+  } finally {
+    ui.busy = false
+    await refresh()
+  }
+}
+let asking = null
+let again = false
+function refresh() {
+  if (asking) { again = true; return asking }
+  const v = ui.view
+  return (asking = orca.plugin.request('state', { view: v }).then((d) => {
+    if (v !== ui.view) return
+    if (v !== 'real' && !d.demo) { ui.view = 'real'; ui.page = 'list'; again = true; return }
+    ui.data = d
+    draw()
+  }).catch((e) => toast({ tone: 'trouble', title: 'PR Relay is not answering', body: e.message })).finally(() => {
+    asking = null
+    if (again || v !== ui.view) { again = false; return refresh() }
+  }))
+}
+function toast(n) {
+  const box = document.getElementById('toasts')
+  const leave = () => { el.classList.add('leaving'); setTimeout(() => el.remove(), 260) }
+  const el = h('button', { class: `toast ${n.tone}`, type: 'button', onclick: () => { leave(); if (n.key) go('one', n.key) } }, h('i'), h('b', {}, n.title), n.body && h('p', {}, n.body))
+  while (box.children.length > 1) box.firstChild.remove()
+  box.append(el)
+  setTimeout(leave, n.tone === 'trouble' || n.tone === 'you' ? 9000 : 5000)
+}
+orca.plugin.on('changed', refresh)
+orca.plugin.on('notice', ({ view: v, notice }) => { if (v === ui.view) toast(notice) })
+setInterval(draw, 30000)
+refresh()

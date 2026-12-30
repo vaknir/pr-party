@@ -1,0 +1,118 @@
+// Separate copies of the repository, so an agent never touches the folder a person works in.
+import { access, mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { CommandError, run, type Env } from './exec.ts'
+import type { Pull } from './github.ts'
+
+export type Checkout = { dir: string; headSha: string }
+export interface Checkouts {
+  open(pull: Pull, role: 'review' | 'fix'): Promise<Checkout>
+  /** A file from the base branch, never from the pull request. */
+  baseFile(pull: Pull, path: string): Promise<string | null>
+  /** Commits what changed and pushes it to the pull request's branch. Null when nothing changed. */
+  commitAndPush(pull: Pull, dir: string, message: string): Promise<string | null>
+  runTests(dir: string, command: string): Promise<{ ok: boolean; output: string }>
+}
+
+const exists = (p: string) => access(p).then(() => true, () => false)
+
+export class GitCheckouts implements Checkouts {
+  private readonly root: string
+  private readonly env: () => Promise<Env>
+  private readonly findClone: (pull: Pull) => Promise<string | null>
+  constructor(root: string, env: () => Promise<Env>, findClone: (pull: Pull) => Promise<string | null>) {
+    this.root = root
+    this.env = env
+    this.findClone = findClone
+  }
+
+  // Git hooks are off: a pull request can contain hook scripts, and a checkout would run them.
+  private async git(cwd: string, ...args: string[]): Promise<string> {
+    const { stdout } = await run('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args], {
+      cwd, env: await this.env(), timeoutMs: 180_000
+    })
+    return stdout.trim()
+  }
+
+  /** The clone's own address for the repository, so SSH users keep using SSH. */
+  private async remote(clone: string, pull: Pull): Promise<string> {
+    const rows = (await this.git(clone, 'remote', '-v')).split('\n').map((l) => l.split(/\s+/)[1] ?? '')
+    return rows.find((url) => remoteId(url) === remoteId(pull.cloneUrl)) ?? pull.cloneUrl
+  }
+
+  private async clone(pull: Pull): Promise<string> {
+    const known = await this.findClone(pull)
+    if (known) return known
+    const dir = join(this.root, 'repos', pull.repo.replace('/', '__'))
+    if (!(await exists(join(dir, 'HEAD')))) {
+      await mkdir(join(this.root, 'repos'), { recursive: true })
+      await this.git(join(this.root, 'repos'), 'clone', '--bare', '--filter=blob:none', pull.cloneUrl, dir)
+    }
+    return dir
+  }
+
+  async open(pull: Pull, role: 'review' | 'fix'): Promise<Checkout> {
+    const clone = await this.clone(pull)
+    const dir = join(this.root, 'work', `${pull.repo.replace('/', '__')}-${pull.number}-${role}`)
+    await this.git(clone, 'fetch', '--no-tags', await this.remote(clone, pull), `+refs/pull/${pull.number}/head:refs/pr-relay/${pull.number}`)
+    const headSha = await this.git(clone, 'rev-parse', `refs/pr-relay/${pull.number}`)
+    if (await exists(join(dir, '.git'))) {
+      await this.git(dir, 'reset', '--hard', headSha)
+      await this.git(dir, 'clean', '-fd')
+    } else {
+      await mkdir(join(this.root, 'work'), { recursive: true })
+      await this.git(clone, 'worktree', 'prune')
+      await this.git(clone, 'worktree', 'add', '--detach', dir, headSha)
+    }
+    return { dir, headSha }
+  }
+
+  async baseFile(pull: Pull, path: string): Promise<string | null> {
+    const clone = await this.clone(pull)
+    try {
+      await this.git(clone, 'fetch', '--no-tags', await this.remote(clone, pull), `+refs/heads/${pull.baseRef}:refs/pr-relay/base-${pull.number}`)
+      return await this.git(clone, 'show', `refs/pr-relay/base-${pull.number}:${path}`)
+    } catch (e) {
+      if (e instanceof CommandError && /does not exist|exists on disk, but not in/.test(e.stderr)) return null
+      throw e
+    }
+  }
+
+  async commitAndPush(pull: Pull, dir: string, message: string): Promise<string | null> {
+    if (pull.headRef === pull.baseRef || pull.headRef === pull.defaultBranch) throw new Error('Refusing to push to a shared branch')
+    await this.git(dir, 'add', '-A')
+    if (!(await this.git(dir, 'status', '--porcelain'))) return null
+    await this.git(dir, 'commit', '--no-verify', '-m', message)
+    // No force: if somebody pushed meanwhile, this fails and a person hears about it.
+    await this.git(dir, 'push', '--no-verify', await this.remote(dir, pull), `HEAD:refs/heads/${pull.headRef}`)
+    return this.git(dir, 'rev-parse', 'HEAD')
+  }
+
+  async runTests(dir: string, command: string): Promise<{ ok: boolean; output: string }> {
+    // The person's own setting, run as they would type it.
+    const shell = process.platform === 'win32' ? ['cmd', '/c'] : ['/bin/sh', '-c']
+    try {
+      const r = await run(shell[0]!, [shell[1]!, `(${command}) 2>&1`], { cwd: dir, env: { ...(await this.env()), CI: '1' }, timeoutMs: 15 * 60_000 })
+      return { ok: true, output: r.stdout + r.stderr }
+    } catch (e) {
+      if (e instanceof CommandError) return { ok: false, output: e.stderr || e.message }
+      throw e
+    }
+  }
+}
+
+/** The clone Orca already has for this repository, recognised by its remote. */
+export async function matchClone(paths: string[], pull: Pull, env: Env): Promise<string | null> {
+  const want = remoteId(pull.cloneUrl)
+  for (const dir of paths) {
+    try {
+      const { stdout } = await run('git', ['remote', '-v'], { cwd: dir, env, timeoutMs: 5000 })
+      if (stdout.split('\n').some((l) => remoteId(l.split(/\s+/)[1] ?? '') === want)) return dir
+    } catch { /* not a Git folder, or gone */ }
+  }
+  return null
+}
+export function remoteId(url: string): string {
+  const m = /^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?([^/:]+)(?::\d+(?=\/))?[/:](.+?)(?:\.git)?\/?$/i.exec(url)
+  return m ? `${m[1]}/${m[2]}`.toLowerCase() : url
+}

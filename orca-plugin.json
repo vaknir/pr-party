@@ -1,0 +1,91 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "pr-relay",
+  "name": "PR Relay",
+  "version": "0.1.0",
+  "description": "Hand a pull request to a teammate's agent and always see whose turn it is.",
+  "license": "MIT",
+  "engines": { "orca": ">=1.4.291" },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "relay",
+        "title": "PR Relay",
+        "icon": { "path": "M4 8h11m-4-4 4 4-4 4M20 16H9m4 4-4-4 4-4" },
+        "entry": "panel/index.html",
+        "whenHidden": "keep"
+      }
+    ],
+    "commands": [{ "id": "check-now", "title": "PR Relay: Check for work now" }],
+    "statusBarItems": [
+      { "id": "turn", "text": "Relay", "icon": "refresh", "tooltip": "PR Relay", "command": "check-now" }
+    ],
+    "settings": [
+      {
+        "key": "team",
+        "title": "Teammates",
+        "description": "GitHub logins, separated by commas. Only a hand-off from someone on this list can start your agent.",
+        "type": "string",
+        "default": "",
+        "placeholder": "dana, omer"
+      },
+      {
+        "key": "autoStart",
+        "title": "Start my agent by itself",
+        "description": "Off: PR Relay tells you it is your turn and waits for you to press Start.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "notifyStart",
+        "title": "Desktop notification when an agent starts",
+        "description": "You are always notified when a pull request is done or needs you.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "dailyRuns",
+        "title": "Agent runs per day",
+        "description": "PR Relay stops starting agents by itself after this many runs in a day.",
+        "type": "integer",
+        "default": 20,
+        "minimum": 1,
+        "maximum": 500
+      },
+      {
+        "key": "testCommand",
+        "title": "Test command",
+        "description": "Run after your agent fixes a pull request, before pushing. Empty: nothing is run, and the pull request says so.",
+        "type": "string",
+        "default": "",
+        "placeholder": "npm test"
+      },
+      {
+        "key": "model",
+        "title": "Claude model",
+        "description": "Empty uses your own Claude Code default.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "githubHost",
+        "title": "GitHub host",
+        "type": "string",
+        "default": "github.com",
+        "placeholder": "github.example.com"
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "settings:own" },
+    { "kind": "notifications:show" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "terminal:send" }
+  ]
+}

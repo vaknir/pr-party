@@ -1,0 +1,166 @@
+// Everything PR Relay needs from GitHub. `gh` is the first way in; an approved MCP server or
+// another client can take its place by implementing `GitHub`.
+import { run, type Env } from './exec.ts'
+
+export type PullRef = { repo: string; number: number }
+export type Pull = PullRef & {
+  title: string
+  body: string
+  url: string
+  author: string
+  state: 'open' | 'closed' | 'merged'
+  headSha: string
+  headRef: string
+  headRepo: string | null
+  baseRef: string
+  defaultBranch: string
+  cloneUrl: string
+  updatedAt: string
+  requested: string[]
+}
+export type RelayComment = { id: number; body: string; author: string }
+export type Listed = PullRef & { title: string; updatedAt: string; url: string; author: string }
+export type LineComment = { path: string; line: number; body: string }
+
+export interface GitHub {
+  me(): Promise<string>
+  /** Open pull requests waiting for my review, and my own. */
+  involvingMe(): Promise<Listed[]>
+  pull(ref: PullRef): Promise<Pull>
+  diff(ref: PullRef): Promise<string>
+  relayComments(ref: PullRef): Promise<RelayComment[]>
+  /** Login of whoever last changed the comment; null when GitHub will not say. */
+  lastEditor(ref: PullRef, commentId: number): Promise<string | null>
+  createComment(ref: PullRef, body: string): Promise<number>
+  updateComment(ref: PullRef, commentId: number, body: string): Promise<void>
+  /** Always a plain comment review: an agent never approves in a person's name. */
+  review(ref: PullRef, input: { sha: string; body: string; comments: LineComment[] }): Promise<void>
+  requestReview(ref: PullRef, login: string): Promise<void>
+}
+
+export const refKey = (r: PullRef): string => `${r.repo}#${r.number}`
+const REPO = /^[\w.-]+\/[\w.-]+$/
+export function assertRef(r: PullRef): PullRef {
+  if (!REPO.test(r.repo) || r.repo.split('/').some((p) => p === '.' || p === '..')) throw new Error('Unexpected repository name')
+  if (!Number.isInteger(r.number) || r.number < 1) throw new Error('Unexpected pull request number')
+  return r
+}
+
+type Json = any
+
+export class GhCli implements GitHub {
+  private login: string | null = null
+  private readonly env: () => Promise<Env>
+  private readonly host: () => Promise<string>
+  constructor(env: () => Promise<Env>, host: () => Promise<string>) {
+    this.env = env
+    this.host = host
+  }
+
+  private async api(path: string, opts: { method?: string; body?: unknown; accept?: string } = {}): Promise<string> {
+    const args = ['api', '--hostname', await this.host(), '-X', opts.method ?? 'GET', path]
+    if (opts.accept) args.push('-H', `Accept: ${opts.accept}`)
+    if (opts.body !== undefined) args.push('--input', '-')
+    const out = await run('gh', args, {
+      env: await this.env(), timeoutMs: 40_000,
+      input: opts.body === undefined ? undefined : JSON.stringify(opts.body)
+    })
+    return out.stdout
+  }
+  private async json(path: string, opts?: { method?: string; body?: unknown }): Promise<Json> {
+    return JSON.parse(await this.api(path, opts))
+  }
+
+  async me(): Promise<string> {
+    this.login ??= String((await this.json('user')).login)
+    return this.login
+  }
+
+  async involvingMe(): Promise<Listed[]> {
+    const search = async (q: string) =>
+      (await this.json(`search/issues?per_page=50&sort=updated&q=${encodeURIComponent(`is:open is:pr archived:false ${q}`)}`)).items as Json[]
+    const [theirs, mine] = await Promise.all([search('review-requested:@me'), search('author:@me')])
+    const seen = new Map<string, Listed>()
+    for (const item of [...theirs, ...mine]) {
+      const repo = String(item.repository_url).split('/').slice(-2).join('/')
+      const row = { repo, number: item.number, title: item.title, updatedAt: item.updated_at, url: item.html_url, author: item.user?.login ?? '' }
+      seen.set(refKey(row), row)
+    }
+    return [...seen.values()]
+  }
+
+  async pull(ref: PullRef): Promise<Pull> {
+    assertRef(ref)
+    const p = await this.json(`repos/${ref.repo}/pulls/${ref.number}`)
+    return {
+      ...ref, title: p.title, body: p.body ?? '', url: p.html_url, author: p.user.login,
+      state: p.merged ? 'merged' : p.state === 'open' ? 'open' : 'closed',
+      headSha: p.head.sha, headRef: p.head.ref, headRepo: p.head.repo?.full_name ?? null, baseRef: p.base.ref,
+      defaultBranch: p.base.repo.default_branch, cloneUrl: p.base.repo.clone_url, updatedAt: p.updated_at,
+      requested: (p.requested_reviewers ?? []).map((r: Json) => r.login)
+    }
+  }
+  async diff(ref: PullRef): Promise<string> {
+    assertRef(ref)
+    return this.api(`repos/${ref.repo}/pulls/${ref.number}`, { accept: 'application/vnd.github.diff' })
+  }
+  async relayComments(ref: PullRef): Promise<RelayComment[]> {
+    assertRef(ref)
+    const found: RelayComment[] = []
+    for (let page = 1; page <= 10; page++) {
+      const rows: Json[] = await this.json(`repos/${ref.repo}/issues/${ref.number}/comments?per_page=100&page=${page}`)
+      for (const c of rows) if (String(c.body).startsWith('<!-- pr-relay:')) found.push({ id: c.id, body: c.body, author: c.user?.login ?? '' })
+      if (rows.length < 100) break
+    }
+    return found
+  }
+  async lastEditor(ref: PullRef, commentId: number): Promise<string | null> {
+    assertRef(ref)
+    const node = (await this.json(`repos/${ref.repo}/issues/comments/${commentId}`)).node_id
+    const query = 'query($id:ID!){node(id:$id){...on IssueComment{author{login} editor{login}}}}'
+    const out = await this.json('graphql', { method: 'POST', body: { query, variables: { id: node } } })
+    const c = out.data?.node
+    return c?.editor?.login ?? c?.author?.login ?? null
+  }
+  async createComment(ref: PullRef, body: string): Promise<number> {
+    assertRef(ref)
+    return (await this.json(`repos/${ref.repo}/issues/${ref.number}/comments`, { method: 'POST', body: { body } })).id
+  }
+  async updateComment(ref: PullRef, commentId: number, body: string): Promise<void> {
+    assertRef(ref)
+    await this.json(`repos/${ref.repo}/issues/comments/${commentId}`, { method: 'PATCH', body: { body } })
+  }
+  async review(ref: PullRef, input: { sha: string; body: string; comments: LineComment[] }): Promise<void> {
+    assertRef(ref)
+    await this.json(`repos/${ref.repo}/pulls/${ref.number}/reviews`, {
+      method: 'POST',
+      body: { commit_id: input.sha, event: 'COMMENT', body: input.body, comments: input.comments.map((c) => ({ ...c, side: 'RIGHT' })) }
+    })
+  }
+  async requestReview(ref: PullRef, login: string): Promise<void> {
+    assertRef(ref)
+    await this.json(`repos/${ref.repo}/pulls/${ref.number}/requested_reviewers`, { method: 'POST', body: { reviewers: [login] } })
+  }
+}
+
+/** Lines of the new version that a review comment may point at, per file. */
+export function commentableLines(diff: string): Map<string, Set<number>> {
+  const files = new Map<string, Set<number>>()
+  let lines: Set<number> | null = null
+  let next = 0
+  let left = 0
+  let leftOld = 0
+  for (const row of diff.split('\n')) {
+    if (left > 0 || leftOld > 0) {
+      if (row.startsWith('+')) { lines?.add(next++); left-- }
+      else if (row.startsWith('-')) leftOld--
+      else if (!row.startsWith('\\')) { lines?.add(next++); left--; leftOld-- }
+      continue
+    }
+    if (row.startsWith('diff --git ')) lines = null
+    else if (row.startsWith('+++ b/')) files.set(row.slice(6), (lines = new Set()))
+    const hunk = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(row)
+    if (hunk) { leftOld = Number(hunk[1] ?? 1); next = Number(hunk[2]); left = Number(hunk[3] ?? 1) }
+  }
+  return files
+}
