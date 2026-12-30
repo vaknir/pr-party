@@ -7,8 +7,8 @@ import type { Env } from './exec.ts'
 import { commentableLines, refKey, type GitHub, type LineComment, type Pull, type PullRef } from './github.ts'
 import { FIX_SCHEMA, REVIEW_SCHEMA, fixPrompt, reviewPrompt, testsFailedPrompt } from './prompts.ts'
 import {
-  newState, parseComment, parseFinding, plain, renderComment, sameLogin, LOGIN,
-  type Finding, type RelayState
+  askAll, changeReviewers, merge, newAnswer, newId, newState, parseAnswer, parseComment, parseFinding, plain, logged, renderAnswer, renderComment, sameLogin, settle,
+  LOGIN, MAX_REVIEWERS, type Answer, type Choice, type Finding, type RelayState, type Result, type View
 } from './state.ts'
 
 export type Settings = {
@@ -18,6 +18,8 @@ export type Settings = {
   dailyRuns: number
   testCommand: string
   model: string
+  /** Tell the author once when a reviewer has not finished after this many hours. 0: never. */
+  nudgeHours?: number
   /** Start although GitHub does not say who last edited the hand-off. */
   allowUnknownEditor?: boolean
 }
@@ -43,9 +45,19 @@ export type Item = {
   pullState: Pull['state']
   headSha: string
   requested: string[]
-  commentId: number | null
-  commentAuthor: string
-  state: RelayState | null
+  /** The author's status comment, and what the reviewers have answered. */
+  main: (RelayState & { old?: true }) | null
+  answers: Answer[]
+  /** The comments these came from, to check who last edited them. */
+  sources: { id: number; owner: string }[]
+  /** My own comments here: the status when I am the author, my answer when I review. */
+  mainId: number | null
+  answerId: number | null
+  /** The status comment as I last wrote it. */
+  wrote: string
+  /** Both put together: the picture everybody sees. */
+  state: View | null
+  nudged: string[]
   hold: Hold | null
   /** The person pressed Start: skip the checks that only guard automatic starts. */
   forced: boolean
@@ -56,9 +68,9 @@ export type Item = {
   declined?: string
   /** Mine to send although another account opened it: found as mine, or added by its link. */
   mine?: boolean
-  /** Sent from this computer. */
-  sent?: boolean
 }
+type From<T> = { value: T; id: number; owner: string }
+type Found = { main: From<RelayState & { old?: true }> | null; answers: From<Answer>[]; invite: Item['invite'] }
 export type Notice = { id: string; at: number; key: string; tone: 'start' | 'done' | 'you' | 'trouble' | 'info'; title: string; body: string }
 export type Snapshot = {
   me: string | null
@@ -94,6 +106,8 @@ export type RelayDeps = {
 const MAX_ACTIVITY = 60
 const MAX_PARALLEL = 2
 const TEST_RETRIES = 2
+/** The turn has moved on while an agent was working: its result is not wanted any more. */
+class Moved extends Error {}
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 400)
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
@@ -103,6 +117,7 @@ export class Relay {
   private notices: Notice[] = []
   private running = new Map<string, Running | null>()
   private stopping = new Set<string>()
+  private moved = new Set<string>()
   private jobs = new Set<Promise<void>>()
   private login: string | null = null
   private settings: Settings = { team: [], autoStart: true, notifyStart: true, dailyRuns: 20, testCommand: '', model: '' }
@@ -123,6 +138,7 @@ export class Relay {
     const saved = (await this.d.store.get('relay')) as { items?: Item[]; notices?: Notice[]; day?: { date: string; runs: number } } | null
     for (const i of saved?.items ?? []) {
       if (i.run && !i.run.endedAt) i.run.endedAt = this.now()
+      if (!i.answers) Object.assign(i, { state: null, main: null, answers: [], sources: [], mainId: null, answerId: null, wrote: '', nudged: [], hold: null, updatedAt: '' })
       this.items.set(i.key, i)
     }
     this.notices = saved?.notices ?? []
@@ -195,6 +211,7 @@ export class Relay {
         if (i.pullState === 'open' && (active || every)) stale.set(i.key, i)
       }
       const failures: string[] = []
+      for (const [key] of stale) if (this.running.has(key)) await this.stillWanted(this.items.get(key)!).catch(() => {})
       const reading = [...stale].filter(([key]) => !this.running.has(key))
       for (const [n, [key, ref]] of reading.entries()) {
         this.progress = { done: n, total: reading.length }
@@ -218,73 +235,156 @@ export class Relay {
     const old = this.items.get(key)
     const item: Item = old ?? {
       key, repo: pull.repo, number: pull.number, title: '', url: '', author: '', updatedAt: '', pullState: 'open', headSha: '',
-      requested: [], commentId: null, commentAuthor: '', state: null, hold: null, forced: false, pendingFocus: [], run: null
+      requested: [], state: null, main: null, answers: [], sources: [], mainId: null, answerId: null, wrote: '', nudged: [], hold: null, forced: false, pendingFocus: [], run: null
     }
     const before = item.state
     Object.assign(item, {
       title: pull.title, url: pull.url, author: pull.author, updatedAt: pull.updatedAt, pullState: pull.state, headSha: pull.headSha, requested: pull.requested
     })
-    // GitHub can answer with an older copy of a comment we just changed.
-    const known = item.state && item.commentId !== null ? item.state : null
-    let best: { id: number; author: string; state: RelayState } | null = null
-    let invite: Item['invite'] = null
-    for (const c of await this.d.github.relayComments(pull)) {
-      const state = parseComment(c.body)
-      if (!state) continue
-      if (!this.trusted(c.author)) {
-        // Only the author themselves can ask, and only with a review request GitHub let them make.
-        const asks = sameLogin(c.author, state.author) && this.isMe(state.reviewer) && state.turn === 'reviewer' && pull.requested.some((r) => this.isMe(r))
-        if (asks && item.declined !== state.updatedAt) invite = { from: c.author, focus: state.focus.map((f) => f.text), sentAt: state.updatedAt }
-        continue
-      }
-      // An agent's account may have opened it; then the person who sent it stands in as the author.
-      if (!sameLogin(state.author, pull.author) && !this.trusted(state.author)) continue
-      if (!best || state.updatedAt >= best.state.updatedAt) best = { id: c.id, author: c.author, state }
-    }
+    const found = await this.read(pull)
     // An agent started while we were reading: its run owns the state now.
     if (this.running.has(key)) return item
-    if (best) invite = null
     const asked = item.invite?.sentAt
-    item.invite = invite
-    if (best && known && best.state.updatedAt < known.updatedAt) return item
-    item.state = best?.state ?? null
-    item.commentId = best?.id ?? null
-    item.commentAuthor = best?.author ?? ''
+    item.invite = found.invite && item.declined !== found.invite.sentAt ? found.invite : null
+    this.take(item, found)
+    const s = item.state
+    if (!s) item.hold = null
+    if (before && !s && before.reviewers.some((r) => this.isMe(r)) && found.main) {
+      this.tell('info', item, 'You are off this review', `${found.main.value.author} gave it to ${found.main.value.reviewers.join(' and ')}: ${item.title}`)
+    }
     this.items.set(key, item)
-    if (invite && invite.sentAt !== asked) this.tell('you', item, `Accept from ${invite.from}?`, `They want your agent to review: ${item.title}`)
+    if (item.invite && item.invite.sentAt !== asked) this.tell('you', item, `Accept from ${item.invite.from}?`, `They want your agent to review: ${item.title}`)
     this.announce(item, before)
+    await this.keep(item)
+    this.nudge(item)
     return item
   }
 
-  /** Tells the person what changed on the other laptop since the last look. */
-  private announce(item: Item, before: RelayState | null): void {
-    const s = item.state
-    if (!s || !before || before.updatedAt === s.updatedAt) return
-    const other = this.isMe(s.author) ? s.reviewer : s.author
-    if (s.turn === 'done' && before.turn !== 'done') this.tell('done', item, `Ready to merge: ${item.title}`, `${other}'s agent has nothing left to raise.`)
-    else if (s.turn === 'person' && s.ask && this.isMe(s.ask.who) && before.turn !== 'person') this.tell('you', item, `Needs you: ${item.title}`, s.ask.why)
-    else if (s.working && !before.working && this.isMe(s.author) && s.turn === 'reviewer') this.tell('start', item, `${s.reviewer}'s agent started reviewing`)
+  /** The newest status and answers in the comments, each only from the person it belongs to. */
+  private async read(pull: PullRef & { author: string; requested: string[] }): Promise<Found> {
+    let main: Found['main'] = null
+    let invite: Found['invite'] = null
+    const answers = new Map<string, From<Answer>>()
+    for (const c of await this.d.github.relayComments(pull)) {
+      const from = { id: c.id, owner: c.author }
+      const state = parseComment(c.body)
+      if (state) {
+        // Before 0.5 either side could hold the status comment.
+        if (!sameLogin(c.author, state.author) && !(state.old && sameLogin(state.author, pull.author))) continue
+        if (this.trusted(c.author)) {
+          if (!main || state.updatedAt >= main.value.updatedAt) main = { value: state, ...from }
+        } else if (state.turn === 'reviewer' && sameLogin(c.author, state.author) && state.asked.some((a) => this.isMe(a)) && pull.requested.some((r) => this.isMe(r))) {
+          // Only the author themselves can ask, and only with a review request GitHub let them make.
+          invite = { from: c.author, focus: state.focus.map((f) => f.text), sentAt: state.updatedAt }
+        }
+        continue
+      }
+      const answer = parseAnswer(c.body)
+      const known = answers.get(c.author.toLowerCase())
+      if (answer && sameLogin(answer.reviewer, c.author) && (!known || answer.updatedAt >= known.value.updatedAt)) answers.set(c.author.toLowerCase(), { value: answer, ...from })
+    }
+    return { main, answers: [...answers.values()], invite: main ? null : invite }
+  }
+  /** GitHub can answer with an older copy of a comment: nothing known is replaced by something older. */
+  private take(i: Item, found: Found): void {
+    const { main } = found
+    if (!main || !(this.isMe(main.value.author) || main.value.reviewers.some((r) => this.isMe(r)))) {
+      Object.assign(i, { main: null, answers: [], sources: [], mainId: null, answerId: null, wrote: '', state: null })
+      return
+    }
+    if (!i.main || main.value.updatedAt >= i.main.updatedAt) i.main = main.value
+    const answers = found.answers.map(({ value }) => {
+      const known = i.answers.find((a) => sameLogin(a.reviewer, value.reviewer))
+      return known && known.updatedAt > value.updatedAt ? known : value
+    })
+    const mine = i.answers.find((a) => this.isMe(a.reviewer))
+    if (mine && !answers.includes(mine) && !answers.some((a) => this.isMe(a.reviewer)) && this.now() - Date.parse(mine.updatedAt) < 60_000) answers.push(mine)
+    i.answers = answers
+    i.sources = [main, ...found.answers.filter((a) => i.main!.reviewers.some((r) => sameLogin(r, a.owner)))].map(({ id, owner }) => ({ id, owner }))
+    if (this.isMe(main.owner)) i.mainId = main.id
+    i.answerId = found.answers.find((a) => this.isMe(a.owner))?.id ?? i.answerId
+    i.state = merge(i.main, i.answers)
+  }
+  /** The author's laptop writes down what the reviewers have answered, so the status comment is right for everybody. */
+  private async keep(i: Item): Promise<void> {
+    const { main, state } = i
+    if (!main || !state || !this.isMe(main.author) || i.pullState !== 'open') return
+    // An older version's agent may still be writing this one.
+    const moved = state.id !== main.id || main.old === true
+    if (!moved && (renderComment(state) === i.wrote || !(await this.d.github.editsComments()))) return
+    // Writing it again would make somebody else's words look like mine to the reviewers' laptops.
+    const stranger = await this.strangeEditor(i, true)
+    if (stranger && !i.forced) { if (moved && i.hold?.kind !== 'trust') this.holdBack(i, 'trust', stranger); return }
+    const asks = state.id !== main.id && state.turn === 'reviewer'
+    await this.saveMain(i, state)
+    if (asks) await this.request(i, state.asked)
+  }
+  /** Says once that a reviewer is taking long: the author can ask them, or change the reviewer. */
+  private nudge(i: Item): void {
+    const hours = this.settings.nudgeHours ?? 2
+    const s = i.state
+    if (!hours || !s || i.pullState !== 'open' || !this.isMe(s.author) || s.turn !== 'reviewer') return
+    for (const r of s.reviews) {
+      const mark = `${s.id} ${r.login} ${r.status}`
+      if ((r.status !== 'waiting' && r.status !== 'working') || !r.since || i.nudged.includes(mark) || this.now() - Date.parse(r.since) < hours * 3_600_000) continue
+      i.nudged = [...i.nudged, mark].slice(-20)
+      this.tell('you', i, r.status === 'waiting' ? `${r.login} has not started yet` : `${r.login}'s agent has not finished`, `${r.status === 'waiting' ? 'Asked' : 'Started'} ${hours}+ hours ago: ${i.title}. Remind them, or change the reviewer.`)
+    }
   }
 
+  /** Tells the person what changed on the other laptop since the last look. */
+  private announce(item: Item, before: View | null): void {
+    const s = item.state
+    if (!s || !before) return
+    if (s.turn === 'done' && before.turn !== 'done') this.tell('done', item, `Ready to merge: ${item.title}`, s.reviewers.length > 1 ? 'Nobody has anything left to raise.' : `${s.reviewers[0]}'s agent has nothing left to raise.`)
+    else if (s.turn === 'person' && s.ask && this.isMe(s.ask.who) && (before.turn !== 'person' || !this.isMe(before.ask?.who ?? ''))) this.tell('you', item, `Needs you: ${item.title}`, s.ask.why)
+    if (!this.isMe(s.author) || s.turn !== 'reviewer') return
+    for (const r of s.reviews) {
+      const was = before.id === s.id ? before.reviews.find((x) => sameLogin(x.login, r.login))?.status : undefined
+      if (was === r.status) continue
+      if (r.status === 'working') this.tell('start', item, `${r.login}'s agent started reviewing`)
+      else if (r.status === 'finished' && (was === 'working' || was === 'waiting')) {
+        this.tell('info', item, `${r.login}'s agent finished: ${count(r.open, 'finding')}`, `Still waiting for ${s.reviews.filter((x) => x.status !== 'finished').map((x) => x.login).join(' and ')}: ${item.title}`)
+      }
+    }
+  }
+
+  /** Why a hand-off should be read by the person first, or null when only its owners wrote it. */
+  private async strangeEditor(i: Item, unknownIsFine: boolean): Promise<string | null> {
+    for (const c of i.sources) {
+      const editor = await this.d.github.lastEditor(i, c.id).catch(() => null)
+      if (editor ? !sameLogin(editor, c.owner) : !unknownIsFine) {
+        return editor ? `${editor} changed the hand-off that ${c.owner} wrote. Read it before you start.` : 'GitHub did not say who last changed the hand-off. Read it before you start.'
+      }
+    }
+    return null
+  }
+  private myAnswer(i: Item): Answer | undefined { return i.answers.find((a) => this.isMe(a.reviewer)) }
   private jobFor(i: Item): Job | null {
     const s = i.state
-    if (!s || i.pullState !== 'open') return null
-    if (s.turn === 'reviewer' && this.isMe(s.reviewer) && !this.isMe(i.author) && (i.forced || s.working || s.round > 1 || i.requested.some((r) => this.isMe(r)))) return 'review'
+    // Work starts from the status comment itself, once the author's laptop has written the turn there.
+    if (!s || !i.main || i.pullState !== 'open' || s.id !== i.main.id) return null
+    if (s.turn === 'reviewer') {
+      const me = s.reviews.find((r) => this.isMe(r.login))
+      if (me && (me.status === 'waiting' || me.status === 'working') && !this.isMe(i.author) && (i.forced || me.status === 'working' || s.round > 1 || i.requested.some((r) => this.isMe(r)))) return 'review'
+    }
     if (s.turn === 'author' && this.isMe(s.author)) return 'fix'
     return null
   }
 
+  /** Answers changed by somebody else, which the author has to read before they count. */
+  private unread(i: Item): boolean { return i.hold?.kind === 'trust' && i.main !== null && i.state?.id !== i.main.id && this.isMe(i.main.author) }
+
   private consider(i: Item): void {
     if (this.closed || this.running.has(i.key)) return
     const job = this.jobFor(i)
-    if (!job) { if (i.hold) { i.hold = null; this.touch() } return }
+    if (!job) { if (i.hold && !this.unread(i)) { i.hold = null; this.touch() } return }
     if (i.hold && !i.forced) {
       const lifted = (i.hold.kind === 'manual' && this.settings.autoStart) || (i.hold.kind === 'limit' && !this.limitReached())
       if (!lifted) return
       i.hold = null
     }
-    // Pushing to a pull request another account opened takes this person's own Send, not a teammate's word.
-    if (job === 'fix' && !i.forced && !i.sent && !this.isMe(i.author)) return this.holdBack(i, 'trust', `${i.author} opened this pull request and you did not send it from here. Start your agent only if you want it to push there.`)
+    if (i.main!.old && job === 'review') return this.holdBack(i, 'error', `${i.main!.author} has an older PR Relay than you. It continues when both have the newest version.`)
     if (!i.forced) {
       const verb = job === 'review' ? 'review' : 'fix'
       if (!this.settings.autoStart) return this.holdBack(i, 'manual', `Waiting for you to start the ${verb}.`)
@@ -303,38 +403,25 @@ export class Relay {
   private launch(i: Item, job: Job): void {
     this.running.set(i.key, null)
     if (this.day.date !== this.today()) this.day = { date: this.today(), runs: 0 }
-    let started: RelayState | null = null
     const work = (async () => {
       const forced = i.forced
       try {
-        // Whoever edited the comment last wrote the instructions, so they must be on the team too.
-        if (!forced && i.commentId !== null) {
-          const editor = await this.d.github.lastEditor(i, i.commentId).catch(() => null)
-          if (editor ? !this.trusted(editor) : !this.settings.allowUnknownEditor) {
-            this.holdBack(i, 'trust', editor
-              ? `${editor} changed the hand-off and is not one of your teammates. Read it before you start.`
-              : 'GitHub did not say who last changed the hand-off. Read it before you start.')
-            return
-          }
-        }
+        // Whoever edited a comment last wrote the instructions in it, so it must still be its owner.
+        const stranger = forced ? null : await this.strangeEditor(i, this.settings.allowUnknownEditor === true)
+        if (stranger) return this.holdBack(i, 'trust', stranger)
         this.day.runs++
         i.hold = null
         i.run = { job, startedAt: this.now(), endedAt: null, sessionId: null, dir: null, activity: [], changedFiles: [], filesRead: [] }
-        const state = i.state!
-        state.focus.push(...i.pendingFocus.splice(0).map((text) => ({ by: this.login!, text })))
-        state.working = true
-        await this.save(i, state)
-        started = structuredClone(state)
-        this.tell('start', i, job === 'review' ? 'Your agent started reviewing' : 'Your agent started fixing')
-        if (job === 'review') await this.review(i, state)
-        else await this.fix(i, state)
+        if (job === 'review') await this.review(i)
+        else await this.fix(i)
         i.forced = false
       } catch (e) {
-        await this.failed(i, e, started)
+        await this.failed(i, e, job)
       } finally {
         if (i.run) i.run.endedAt = this.now()
         this.running.delete(i.key)
         this.stopping.delete(i.key)
+        this.moved.delete(i.key)
         this.touch()
       }
     })()
@@ -342,37 +429,87 @@ export class Relay {
     void work.finally(() => this.jobs.delete(work))
   }
 
-  private async failed(i: Item, e: unknown, started: RelayState | null): Promise<void> {
+  private async failed(i: Item, e: unknown, job: Job): Promise<void> {
+    if (e instanceof Moved) { i.forced = false; i.hold = null; return }
     const kind = e instanceof AgentError ? e.kind : 'failed'
     // On shutdown the comment keeps saying "working": the next start picks the turn up again.
     if (this.closed) return
-    // Back to how the run found it, and the other side hears that nobody is working on it now.
-    if (started) await this.save(i, { ...started, working: false, updatedAt: i.state!.updatedAt }).catch(() => {})
+    // The others hear that nobody is working on it now.
+    if (job === 'review') {
+      const a = this.myAnswer(i)
+      if (a?.working) await this.saveAnswer(i, { ...a, working: null }).catch(() => {})
+    } else if (i.main?.turn === 'author' && i.main.working) await this.saveMain(i, { ...i.main, working: false }).catch(() => {})
     if (kind === 'stopped') { i.hold = { kind: 'stopped', text: 'You stopped the agent.' }; i.forced = false }
     else this.holdBack(i, kind === 'login' ? 'login' : 'error', errorText(e))
   }
 
-  private async save(i: Item, state: RelayState): Promise<void> {
-    // Always later than what it replaces, even when the two laptops' clocks disagree.
-    const before = state.updatedAt
-    state.updatedAt = new Date(Math.max(this.now(), (Date.parse(before) || 0) + 1)).toISOString()
-    try { await this.write(i, state) } catch (e) { state.updatedAt = before; throw e }
-    i.state = state
-  }
-  private async write(i: Item, state: RelayState): Promise<void> {
-    const body = renderComment(state)
-    if (i.commentId !== null) {
-      try { return await this.d.github.updateComment(i, i.commentId, body) } catch (e) {
-        if (this.isMe(i.commentAuthor)) throw e // our own comment: a real failure, not a missing right
-      }
-      const own = (await this.d.github.relayComments(i)).find((c) => this.isMe(c.author))
-      if (own) { i.commentId = own.id; i.commentAuthor = own.author; return this.d.github.updateComment(i, own.id, body) }
+  /** Always later than what it replaces, even when the two laptops' clocks disagree. */
+  private after(before: string): string { return new Date(Math.max(this.now(), (Date.parse(before) || 0) + 1)).toISOString() }
+  private stamp(): string { return new Date(this.now()).toISOString() }
+
+  private async saveMain(i: Item, next: RelayState & { old?: true; reviews?: unknown }): Promise<void> {
+    const { old: _old, reviews: _derived, ...rest } = next
+    const main: RelayState = { ...rest, updatedAt: this.after(i.main?.updatedAt ?? next.updatedAt) }
+    // Known here at once, so a change made while GitHub answers builds on this one.
+    const before = i.main
+    const show = (m: typeof before) => { i.main = m; i.state = m && merge(m, i.answers) }
+    show(main)
+    const body = renderComment(i.state!)
+    try {
+      await this.inOrder(i, async () => { i.mainId = await this.put(i, i.mainId, body) })
+      i.wrote = body
+    } catch (e) {
+      if (i.main === main) show(before)
+      throw e
     }
-    i.commentId = await this.d.github.createComment(i, body)
-    i.commentAuthor = this.login!
+  }
+  private writing = new Map<string, Promise<void>>()
+  private inOrder(i: Item, write: () => Promise<void>): Promise<void> {
+    const next = (this.writing.get(i.key) ?? Promise.resolve()).catch(() => {}).then(write)
+    this.writing.set(i.key, next)
+    return next
+  }
+  private async saveAnswer(i: Item, next: Answer): Promise<void> {
+    const answer = { ...next, updatedAt: this.after(next.updatedAt) }
+    i.answerId = await this.put(i, i.answerId, renderAnswer(answer))
+    i.answers = [...i.answers.filter((a) => !this.isMe(a.reviewer)), answer]
+    i.state = i.main && merge(i.main, i.answers)
+  }
+  private async put(i: Item, id: number | null, body: string): Promise<number> {
+    if (id === null) return this.d.github.createComment(i, body)
+    await this.d.github.updateComment(i, id, body)
+    return id
+  }
+  /** From the second round on the comment alone passes the turn; the request only shows it on GitHub. */
+  private async request(i: Item, logins: string[]): Promise<void> {
+    for (const l of logins) await this.d.github.requestReview(i, l).catch(() => {})
+  }
+  private async askFirst(i: Item, login: string): Promise<void> {
+    if (!LOGIN.test(login)) throw new Error('Type the GitHub username of a teammate')
+    if (this.isMe(login)) throw new Error('Choose somebody else: this is your own username')
+    if (sameLogin(login, i.author)) throw new Error(`${login} opened this pull request, so GitHub cannot ask them to review it`)
+    try { await this.d.github.requestReview(i, login) } catch (e) {
+      if (!/collaborator|422|Not Found/i.test(errorText(e))) throw e
+      throw new Error(`GitHub does not accept ${login} as a reviewer here. Invite them to the repository, and have them accept the invitation.`)
+    }
+    // Sending to somebody means their agent's answer may start mine.
+    if (!this.trusted(login)) await this.accepted(login)
+  }
+
+  /** While my agent reviews: is my review of this turn still asked for? */
+  private async stillWanted(i: Item): Promise<void> {
+    if (i.run?.job !== 'review' || !i.main) return
+    const pull = await this.d.github.pull(i)
+    const now = (await this.read(pull)).main?.value
+    if (!now || now.updatedAt < i.main.updatedAt) return // an older copy
+    if (now.id === i.main.id && now.asked.some((a) => this.isMe(a)) && pull.state === 'open') { i.main = now; return }
+    this.moved.add(i.key)
+    this.running.get(i.key)?.stop()
+    throw new Moved()
   }
 
   private async runAgent(i: Item, request: { job: Job; dir: string; prompt: string; schema: object; resume?: string }) {
+    if (this.moved.has(i.key)) throw new Moved()
     if (this.stopping.has(i.key)) throw new AgentError('stopped', 'Stopped')
     const info = i.run!
     info.dir = request.dir
@@ -384,11 +521,14 @@ export class Relay {
       }
     )
     this.running.set(i.key, r)
-    if (this.stopping.has(i.key)) r.stop()
+    if (this.stopping.has(i.key) || this.moved.has(i.key)) r.stop()
     try {
       const out = await r.done
       info.filesRead = [...new Set([...info.filesRead, ...out.filesRead])]
       return out
+    } catch (e) {
+      if (this.moved.has(i.key)) throw new Moved()
+      throw e
     } finally { this.running.set(i.key, null) }
   }
   private step(i: Item, text: string): void {
@@ -396,7 +536,15 @@ export class Relay {
     this.d.changed()
   }
 
-  private async review(i: Item, state: RelayState): Promise<void> {
+  private async review(i: Item): Promise<void> {
+    const turn = i.main!.id
+    const startedAt = this.stamp()
+    const note = (text: string) => ({ turn, text })
+    await this.saveAnswer(i, { ...newAnswer(this.login!, this.myAnswer(i)?.updatedAt ?? ''), working: turn, startedAt, focus: i.pendingFocus.splice(0).map(note) })
+    this.tell('start', i, 'Your agent started reviewing')
+    const state = structuredClone(i.state!)
+    // Each reviewer answers for their own findings only.
+    state.findings = state.findings.filter((f) => this.isMe(f.by))
     const gh = this.d.github
     const pull = await gh.pull(i)
     this.step(i, 'Getting a separate copy of the code')
@@ -407,40 +555,26 @@ export class Relay {
     i.run!.changedFiles = [...lines.keys()]
     const result = await this.runAgent(i, { job: 'review', dir, prompt: reviewPrompt({ pull: { ...pull, headSha }, state, diff, rules }), schema: REVIEW_SCHEMA })
     const out = readReview(result.output)
-    const earlier = state.findings.map((f): Finding => {
-      const v = out.earlier.get(f.id)
-      if (!v) return f.status === 'fixed' ? { ...f, status: 'open', reply: 'The reviewer did not confirm this fix.' } : f
-      return { ...f, status: v.resolved ? 'fixed' : f.status === 'disputed' ? 'disputed' : 'open', reply: v.note || f.reply }
-    })
-    const fresh = out.findings.map((f, n): Finding => ({ ...f, id: `r${state.round}-${n + 1}`, status: 'open', reply: '' }))
-    state.findings = [...earlier, ...fresh].slice(0, 40)
-    state.checked = out.checked
-    state.notChecked = [...out.notChecked]
+    const fresh = out.findings.map((f, n): Finding => ({ ...f, id: `r${state.round}-${this.login}-${n + 1}`, by: this.login!, status: 'open', reply: '' }))
+    const notChecked = [...out.notChecked]
     const unread = [...lines.keys()].filter((f) => !result.filesRead.includes(f))
-    if (unread.length) state.notChecked.push(`Seen only in the diff, never opened: ${unread.slice(0, 5).join(', ')}${unread.length > 5 ? ` and ${unread.length - 5} more` : ''}`)
-    if (state.tests !== 'passed') state.notChecked.push('Tests: nobody ran them for this round')
-    state.summary = out.summary
-    state.reviewedSha = headSha
-    if (state.tests === 'passed') state.checked.push(`Tests passed after ${state.author}'s fix`)
-
-    const disputed = state.findings.filter((f) => f.status === 'disputed')
-    // After the first round only real problems keep the loop going; small ones are left as comments.
-    const open = state.findings.filter((f) => f.status === 'open' && (state.round === 1 || f.severity !== 'minor'))
-    state.working = false
-    state.ask = null
-    if (disputed.length) { state.turn = 'person'; state.ask = { who: state.reviewer, why: `The two agents disagree on ${count(disputed.length, 'finding')}.` } }
-    else if (!open.length) state.turn = 'done'
-    else if (state.round >= state.maxRounds) { state.turn = 'person'; state.ask = { who: state.author, why: `${count(open.length, 'finding')} still open after ${state.round} rounds.` } }
-    else state.turn = 'author'
-
-    await this.postReview(pull, headSha, state, fresh, lines)
-    await this.save(i, state)
-    if (state.turn === 'done') this.tell('done', i, `Ready to merge: ${i.title}`, 'Your agent has nothing left to raise.')
-    else if (state.turn === 'person') this.tell('you', i, `${this.isMe(state.ask!.who) ? 'Needs you' : `Needs ${state.ask!.who}`}: ${i.title}`, state.ask!.why)
-    else this.tell('info', i, `Review finished: ${count(open.length, 'finding')}`, `${state.author}'s agent is next: ${i.title}`)
+    if (unread.length) notChecked.push(`Seen only in the diff, never opened: ${unread.slice(0, 5).join(', ')}${unread.length > 5 ? ` and ${unread.length - 5} more` : ''}`)
+    await this.stillWanted(i)
+    await this.postReview(pull, headSha, state.round, out.summary, fresh, lines)
+    const done: Result = {
+      turn, startedAt, finishedAt: this.stamp(), summary: out.summary, checked: out.checked, notChecked, findings: fresh, sha: headSha,
+      earlier: [...out.earlier].map(([id, v]) => ({ id, ...v }))
+    }
+    await this.saveAnswer(i, { ...this.myAnswer(i)!, working: null, result: done })
+    const s = i.state!
+    const open = s.findings.filter((f) => f.status === 'open').length
+    if (s.turn === 'done') this.tell('done', i, `Ready to merge: ${i.title}`, 'Your agent has nothing left to raise.')
+    else if (s.turn === 'person') this.tell('you', i, `${this.isMe(s.ask!.who) ? 'Needs you' : `Needs ${s.ask!.who}`}: ${i.title}`, s.ask!.why)
+    else if (s.turn === 'reviewer') this.tell('info', i, `Review finished: ${count(fresh.length, 'finding')}`, `Waiting for ${s.reviews.filter((x) => x.status !== 'finished').map((x) => x.login).join(' and ')}: ${i.title}`)
+    else this.tell('info', i, `Review finished: ${count(open, 'finding')}`, `${s.author}'s agent is next: ${i.title}`)
   }
 
-  private async postReview(pull: Pull, sha: string, state: RelayState, fresh: Finding[], lines: Map<string, Set<number>>): Promise<void> {
+  private async postReview(pull: Pull, sha: string, round: number, summary: string, fresh: Finding[], lines: Map<string, Set<number>>): Promise<void> {
     const write = (f: Finding) => `**${f.severity}: ${plain(f.title, 300)}**\n\n${plain(f.detail, 3000)}`
     const comments: LineComment[] = []
     const loose: Finding[] = []
@@ -449,7 +583,7 @@ export class Relay {
       else loose.push(f)
     }
     const body = (rest: Finding[]) => [
-      `Round ${state.round} by ${plain(state.reviewer)}'s agent. ${plain(state.summary, 1500)}`,
+      `Round ${round} by ${plain(this.login!)}'s agent. ${plain(summary, 1500)}`,
       ...rest.map((f) => write(f) + (f.file ? `\n\n${plain(f.file)}${f.line ? `:${f.line}` : ''}` : ''))
     ].join('\n\n')
     try { await this.d.github.review(pull, { sha, body: body(loose), comments }) } catch (e) {
@@ -458,7 +592,13 @@ export class Relay {
     }
   }
 
-  private async fix(i: Item, state: RelayState): Promise<void> {
+  private async fix(i: Item): Promise<void> {
+    await this.saveMain(i, {
+      ...i.main!, working: true, log: logged(i.main!, { at: this.stamp(), who: this.login!, what: 'fixing', round: i.main!.round }),
+      focus: [...i.main!.focus, ...i.pendingFocus.splice(0).map((text) => ({ by: this.login!, text }))]
+    })
+    this.tell('start', i, 'Your agent started fixing')
+    const state = i.main!
     const pull = await this.d.github.pull(i)
     if (!pull.headRepo || !sameLogin(pull.headRepo, pull.repo)) throw new Error('This pull request comes from a fork, or GitHub does not say where it comes from. PR Relay only pushes to branches of the same repository.')
     this.step(i, 'Getting a separate copy of the code')
@@ -473,41 +613,36 @@ export class Relay {
         if (this.stopping.has(i.key)) throw new AgentError('stopped', 'Stopped')
         if (tests.ok) break
         if (attempt >= TEST_RETRIES) {
-          return this.askPerson(i, state, state.author, `Tests still fail after ${TEST_RETRIES + 1} tries. Nothing was pushed; the changes are in ${state.author}'s separate copy.`)
+          return this.askPerson(i, {}, this.login!, `Tests still fail after ${TEST_RETRIES + 1} tries. Nothing was pushed; the changes are in ${this.login}'s separate copy.`)
         }
         this.step(i, 'Tests failed, trying again')
         result = await this.runAgent(i, { job: 'fix', dir, prompt: testsFailedPrompt(command, tests.output), schema: FIX_SCHEMA, resume: result.sessionId ?? undefined })
       }
     }
     const out = readFix(result.output)
-    state.findings = state.findings.map((f): Finding => {
+    this.step(i, 'Pushing the fix')
+    const sha = await this.d.checkouts.commitAndPush(pull, dir, `${out.summary || 'Address review findings'}\n\nPR Relay, round ${state.round}`)
+    if (sha) i.headSha = sha
+    // From here on `i.main`, not `state`: the person may have changed the reviewers meanwhile.
+    const findings = i.main!.findings.map((f): Finding => {
       if (f.status !== 'open') return f
       const a = out.answers.get(f.id)
       return a ? { ...f, status: a.disagree ? 'disputed' : 'fixed', reply: a.reply } : { ...f, reply: 'The agent did not answer this one.' }
     })
-    this.step(i, 'Pushing the fix')
-    const sha = await this.d.checkouts.commitAndPush(pull, dir, `${out.summary || 'Address review findings'}\n\nPR Relay, round ${state.round}`)
-    state.tests = command ? 'passed' : 'not-run'
-    if (sha) i.headSha = sha
-    const mine = state.findings.filter((f) => open.some((o) => o.id === f.id))
-    const disputed = mine.filter((f) => f.status === 'disputed')
-    if (disputed.length) return this.askPerson(i, state, state.reviewer, `${state.author}'s agent disagrees with ${count(disputed.length, 'finding')}.`)
-    if (!sha) return this.askPerson(i, state, state.author, `${state.author}'s agent did not change anything.`)
-    await this.toReviewer(i, state)
-    this.tell('info', i, 'Fix pushed', `${state.reviewer}'s agent is next: ${i.title}`)
+    const done: Partial<RelayState> = {
+      findings, tests: command ? 'passed' : 'not-run', ...(sha ? { log: logged(i.main!, { at: this.stamp(), who: this.login!, what: 'fixed', round: state.round }) } : {})
+    }
+    const disputed = findings.filter((f) => f.status === 'disputed' && open.some((o) => o.id === f.id))
+    if (disputed.length) return this.askPerson(i, done, disputed[0]!.by, `${this.login}'s agent disagrees with ${count(disputed.length, 'finding')}.`)
+    if (!sha) return this.askPerson(i, done, this.login!, `${this.login}'s agent did not change anything.`)
+    await this.saveMain(i, { ...askAll({ ...i.main!, ...done }, this.stamp()), id: newId() })
+    await this.request(i, i.main!.asked)
+    this.tell('info', i, 'Fix pushed', `Next: ${i.main!.asked.map((r) => `${r}'s agent`).join(' and ')}. ${i.title}`)
   }
 
-  private async askPerson(i: Item, state: RelayState, who: string, why: string): Promise<void> {
-    Object.assign(state, { working: false, turn: 'person', ask: { who, why } })
-    await this.save(i, state)
+  private async askPerson(i: Item, change: Partial<RelayState>, who: string, why: string): Promise<void> {
+    await this.saveMain(i, { ...i.main!, ...change, id: newId(), working: false, turn: 'person', ask: { who, why } })
     this.tell('you', i, `${this.isMe(who) ? 'Needs you' : `Needs ${who}`}: ${i.title}`, why)
-  }
-  private async toReviewer(i: Item, state: RelayState): Promise<void> {
-    Object.assign(state, { working: false, turn: 'reviewer', ask: null, round: state.round + 1 })
-    state.maxRounds = Math.max(state.maxRounds, state.round)
-    await this.save(i, state)
-    // From the second round on the comment alone passes the turn; the request only shows it on GitHub.
-    await this.d.github.requestReview(i, state.reviewer).catch(() => {})
   }
 
   // What the person can do from the panel.
@@ -515,29 +650,39 @@ export class Relay {
   async send(ref: PullRef, reviewer: string, focus: string): Promise<void> {
     this.settings = await this.d.settings()
     this.login ??= await this.d.github.me()
-    if (!LOGIN.test(reviewer)) throw new Error('Type the GitHub username of a teammate')
-    if (this.isMe(reviewer)) throw new Error('Choose somebody else: this is your own username')
     const i = await this.refresh(ref)
     if (!this.isMine(i) && i.pullState === 'open') throw new Error('Add this pull request by its link first')
-    if (sameLogin(reviewer, i.author)) throw new Error(`${reviewer} opened this pull request, so GitHub cannot ask them to review it`)
-    if (i.pullState !== 'open') throw new Error('This pull request is not open any more')
-    if (this.running.has(i.key) || i.state?.working) throw new Error('An agent is working on it right now')
+    if (this.running.has(i.key) || i.state?.working || i.state?.reviews.some((r) => r.status === 'working')) throw new Error('An agent is working on it right now')
+    // First, so that a teammate GitHub refuses leaves no hand-off behind.
+    await this.askFirst(i, reviewer)
     const text = focus.trim().slice(0, 600)
-    const state = newState({ author: this.login, reviewer, focus: text ? [{ by: this.login, text }] : [], now: i.state?.updatedAt ?? new Date(this.now()).toISOString() })
     i.hold = null
     i.run = null
-    i.sent = true
-    // First, so that a teammate GitHub refuses leaves no hand-off behind.
-    try { await this.d.github.requestReview(i, reviewer) } catch (e) {
-      if (!/collaborator|422|Not Found/i.test(errorText(e))) throw e
-      throw new Error(`GitHub does not accept ${reviewer} as a reviewer here. Invite them to the repository, and have them accept the invitation.`)
-    }
-    // Sending to somebody means their agent's answer may start mine.
-    if (!this.trusted(reviewer)) await this.accepted(reviewer)
-    await this.save(i, state)
+    await this.saveMain(i, newState({ author: this.login, reviewers: [reviewer], focus: text ? [{ by: this.login, text }] : [], now: this.stamp() }))
     this.tell('info', i, `Sent to ${reviewer}`, i.title)
   }
 
+  /** Only the author's laptop writes the status, so only they choose who reviews. */
+  async changeReviewer(key: string, change: { add?: string; remove?: string }): Promise<void> {
+    const i = this.item(key)
+    if (!this.running.has(key)) await this.refresh(i)
+    const { add, remove } = change
+    const known = (l: string) => i.main!.reviewers.some((r) => sameLogin(r, l))
+    if (!i.main || i.pullState !== 'open') throw new Error('This pull request is not in the relay any more')
+    if (!this.isMe(i.main.author)) throw new Error(`Only ${i.main.author} can change who reviews`)
+    if (remove && !known(remove)) throw new Error(`${remove} does not review this pull request`)
+    if (add && known(add)) throw new Error(`${add} reviews it already`)
+    if (add && !remove && i.main.reviewers.length >= MAX_REVIEWERS) throw new Error(`${MAX_REVIEWERS} reviewers are the most`)
+    if (!add && !remove) throw new Error('Type the GitHub username of a teammate')
+    if (!add && i.main.reviewers.length === 1) throw new Error('Somebody has to review it. Change the reviewer instead')
+    if (add) await this.askFirst(i, add)
+    await this.saveMain(i, changeReviewers(i.main, change, this.stamp()))
+    // Without the one everybody waited for, the turn may be over.
+    if (!this.running.has(key)) await this.keep(i)
+    if (remove) await this.d.github.cancelRequest(i, remove).catch(() => {})
+    this.tell('info', i, add && remove ? `${add} reviews instead of ${remove}` : add ? `${add} reviews too` : `${remove} is off this review`, i.title)
+    this.consider(i)
+  }
   /** A pull request the search did not list, by its link. Returns its key. */
   async add(link: string): Promise<string> {
     const m = /^\s*(?:https?:\/\/([\w.-]+(?::\d+)?)\/)?([\w.-]+\/[\w.-]+)(?:\/pulls?\/|#)(\d+)(?:[/?#]\S*)?\s*$/.exec(link)
@@ -602,6 +747,11 @@ export class Relay {
   start(key: string): void {
     const i = this.item(key)
     if (this.running.has(key)) return
+    if (this.unread(i)) {
+      i.forced = true
+      void this.refresh(i).then(() => { i.hold = null; this.consider(i) }).catch((e) => this.holdBack(i, 'error', errorText(e))).finally(() => { if (!this.running.has(key)) i.forced = false })
+      return
+    }
     const job = this.jobFor({ ...i, forced: true })
     if (!job) throw new Error('It is not your turn on this pull request')
     i.forced = true
@@ -619,7 +769,11 @@ export class Relay {
     const clean = text.trim().slice(0, 600)
     if (!clean) throw new Error('Write what to look at first')
     if (this.running.get(key)?.steer(clean)) {
-      i.state?.focus.push({ by: this.login!, text: clean })
+      // Saved with the agent's result, or by the next change to the comment.
+      const a = this.myAnswer(i)
+      if (i.run?.job === 'review' && a && i.main) a.focus = [...a.focus, { turn: i.main.id, text: clean }].slice(-10)
+      else i.main?.focus.push({ by: this.login!, text: clean })
+      if (i.main) i.state = merge(i.main, i.answers)
       this.touch()
       return 'now'
     }
@@ -628,31 +782,21 @@ export class Relay {
     return 'next'
   }
   /** A person settles what the agents could not. */
-  async decide(key: string, choice: 'fix' | 'review' | 'done', note: string): Promise<void> {
+  async decide(key: string, choice: Choice, note: string): Promise<void> {
     const i = await this.refresh(this.item(key))
     const s = i.state
-    if (!s || s.turn !== 'person' || i.pullState !== 'open') throw new Error('Nothing is waiting for a decision here any more')
-    if (!this.isMe(s.author) && !this.isMe(s.reviewer)) throw new Error('This pull request is between other people')
+    if (!s || !i.main || s.turn !== 'person' || i.pullState !== 'open') throw new Error('Nothing is waiting for a decision here any more')
+    if (choice === 'fix' && !s.findings.some((f) => f.status !== 'fixed')) throw new Error('There is nothing left to fix')
     const text = note.trim().slice(0, 600)
-    if (text) s.focus.push({ by: this.login!, text })
-    s.ask = null
-    if (choice === 'done') {
-      s.turn = 'done'
-      await this.save(i, s)
-    } else if (choice === 'fix') {
-      s.findings = s.findings.map((f) => (f.status === 'disputed' ? { ...f, status: 'open', reply: `${this.login} decided this should be fixed.` } : f))
-      if (!s.findings.some((f) => f.status === 'open')) throw new Error('There is nothing left to fix')
-      s.turn = 'author'
-      s.maxRounds = Math.max(s.maxRounds, s.round + 1)
-      await this.save(i, s)
+    if (this.isMe(s.author)) {
+      const next = settle(s, this.login!, choice, text, this.stamp())
+      await this.saveMain(i, { ...next, id: newId() })
+      if (next.turn === 'reviewer') await this.request(i, next.asked)
     } else {
-      s.findings = s.findings.map((f) => (f.status === 'disputed' ? { ...f, status: 'fixed', reply: `${this.login} accepted the author's answer.` } : f))
-      if (this.isMe(s.reviewer)) {
-        Object.assign(s, { turn: 'reviewer', round: s.round + 1 })
-        s.maxRounds = Math.max(s.maxRounds, s.round)
-        await this.save(i, s)
-        i.forced = true
-      } else await this.toReviewer(i, s)
+      // The author's laptop writes it into the status comment when it sees this.
+      const mine = this.myAnswer(i) ?? newAnswer(this.login!, '')
+      await this.saveAnswer(i, { ...mine, decision: { turn: s.id, choice, note: text } })
+      i.forced = choice === 'review'
     }
     this.touch()
     this.consider(i)

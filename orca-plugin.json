@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "pr-relay",
   "name": "PR Relay",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Hand a pull request to a teammate's agent and always see whose turn it is.",
   "license": "MIT",
   "engines": { "orca": ">=1.4.291" },
@@ -46,6 +46,15 @@
         "description": "You are always notified when a pull request is done or needs you.",
         "type": "boolean",
         "default": true
+      },
+      {
+        "key": "nudgeHours",
+        "title": "Tell me when a reviewer is late (hours)",
+        "description": "Once per reviewer and round, when they have not started or finished after this long. 0: never.",
+        "type": "integer",
+        "default": 2,
+        "minimum": 0,
+        "maximum": 720
       },
       {
         "key": "dailyRuns",

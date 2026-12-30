@@ -113,6 +113,8 @@ export class LocalGitHub {
         p.requested = p.requested.filter((x) => !sameLogin(x, login))
       }),
       people: async () => [],
+      editsComments: async () => true,
+      cancelRequest: (ref, who) => this.change(ref, (p) => { p.requested = p.requested.filter((x) => !sameLogin(x, who)) }),
       requestReview: (ref, who) => this.change(ref, (p) => { p.requested = [...new Set([...p.requested, who])] })
     }
   }

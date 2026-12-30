@@ -74,7 +74,7 @@ export function fixPrompt(i: { pull: Pull; state: RelayState }): string {
   return [
     `A teammate's agent reviewed your person's pull request "${i.pull.title.replace(/\s+/g, ' ').slice(0, 200)}". The current folder is a separate checkout of it. Fix the open findings by editing files here. Do not commit; that is done for you.`,
     UNTRUSTED,
-    'Check each finding against the code first. Fix the ones that are right with the smallest change that solves them, and leave unrelated code alone. When a finding is wrong, do not change code for it: answer `disagree` and explain why. You cannot run commands.',
+    'Check each finding against the code first. Fix the ones that are right with the smallest change that solves them, and leave unrelated code alone. When a finding is wrong, do not change code for it: answer `disagree` and explain why. When two reviewers ask for opposite things, follow the one that is right and disagree with the other. You cannot run commands.',
     focusBlock(i.state),
     listFindings(i.state.findings.filter((f) => f.status === 'open'))
   ].filter(Boolean).join('\n\n')

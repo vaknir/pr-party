@@ -19,24 +19,32 @@ const minor = {
   detail: 'Every error is retried, including a declined card, so a customer with no funds is asked three times.', file: 'src/pay.js', line: 10
 }
 
+const pause2 = {
+  severity: 'minor', title: 'The next attempt starts at once', detail: 'A provider that is overloaded gets three requests in a row. Wait a little longer before each new attempt.', file: 'src/pay.js', line: 11
+}
+
 function script(cwd, prompt, steers) {
+  const ids = [...prompt.matchAll(/^ *"id": "([^"]+)",[^]*?"title": "([^"]*)"/gm)].map((m) => ({ id: m[1], title: m[2] }))
+  const answer = (id, title) => ({ id, action: 'fixed', reply: title === finding.title ? 'All attempts now send the same key, pay-<order id>.' : title === minor.title ? 'A declined card is thrown right away.' : 'Each new attempt now waits a little longer.' })
+  const omer = /\/omer\//.test(cwd) // the trial's second teammate finds something else
   const at = (p) => `${cwd}/${p}`
   const focus = steers.length ? [`Asked during the review: ${steers.at(-1)}`] : []
   // Put the words "may disagree" in the focus note to see the two agents disagree.
   if (/Fix the open findings/.test(prompt) && /may disagree/i.test(prompt)) return [
     [text('Checking both findings against the code first.'), use('Read', { file_path: at('src/pay.js') })],
-    [use('StructuredOutput', { summary: 'No change', findings: [
-      { id: 'r1-1', action: 'disagree', reply: 'The provider already drops a second payment for the same order.' },
-      { id: 'r1-2', action: 'disagree', reply: 'Declined cards answer with 200, so they never reach this branch.' }] })]
+    [use('StructuredOutput', { summary: 'No change', findings: ids.map(({ id }) => ({ id, action: 'disagree', reply: 'The provider already handles this for the same order.' })) })]
   ]
   if (/Fix the open findings/.test(prompt)) return [
     [text('Checking both findings against the code first.'), use('Read', { file_path: at('src/pay.js') })],
     [use('Read', { file_path: at('src/provider.js') })],
     [text('Both are right. One key per order covers every attempt.'), use('Edit', { file_path: at('src/pay.js'), old_string: 'return await charge(order)', new_string: 'return await charge(order, { idempotencyKey: `pay-${order.id}` })' })],
-    [use('Edit', { file_path: at('src/pay.js'), old_string: '      lastError = error\n', new_string: '      if (error.declined) throw error\n      lastError = error\n' })],
-    [use('StructuredOutput', { summary: 'Send one idempotency key for all attempts', findings: [
-      { id: 'r1-1', action: 'fixed', reply: 'All attempts now send the same key, pay-<order id>.' },
-      { id: 'r1-2', action: 'fixed', reply: 'A declined card is thrown right away.' }] })]
+    [use('Edit', { file_path: at('src/pay.js'), old_string: '      lastError = error\n', new_string: `      if (error.declined) throw error\n      lastError = error\n${ids.some((f) => f.title === pause2.title) ? '      await new Promise((r) => setTimeout(r, 20 * attempt))\n' : ''}` })],
+    [use('StructuredOutput', { summary: 'Send one idempotency key for all attempts', findings: ids.map(({ id, title }) => answer(id, title)) })]
+  ]
+  if (omer && !ids.length) return [
+    [text('Looking at how the attempts follow each other.'), use('Read', { file_path: at('src/pay.js') })],
+    [use('Read', { file_path: at('test/pay.test.js') })],
+    [use('StructuredOutput', { summary: 'The retry works, but it does not wait between attempts.', checked: ['Time between attempts', ...focus], notChecked: ['Behaviour under load'], findings: [pause2], earlier: [] })]
   ]
   if (/This is round 1 /.test(prompt)) return [
     [text('Starting with the payment code, since that is what you asked to focus on.'), use('Read', { file_path: at('src/pay.js') })],
@@ -48,8 +56,7 @@ function script(cwd, prompt, steers) {
   return [
     [text('Checking the two fixes.'), use('Read', { file_path: at('src/pay.js') })],
     [use('Read', { file_path: at('test/pay.test.js') })],
-    [use('StructuredOutput', { summary: 'Both problems are fixed.', checked: ['Every attempt sends the same key', 'Declined cards stop at once', 'The new test', ...focus], notChecked: ['The real card provider'], findings: [], earlier: [
-      { id: 'r1-1', resolved: true, note: 'The key depends on the order only.' }, { id: 'r1-2', resolved: true, note: 'Declined cards are no longer retried.' }] })]
+    [use('StructuredOutput', { summary: 'Both problems are fixed.', checked: ['Every attempt sends the same key', 'Declined cards stop at once', 'The new test', ...focus], notChecked: ['The real card provider'], findings: [], earlier: ids.map(({ id }) => ({ id, resolved: true, note: 'Checked in the new code.' })) })]
   ]
 }
 

@@ -1,5 +1,6 @@
 // Everything PR Relay needs from GitHub, and the first way in: the `gh` program. The other way,
 // an MCP server, is in mcp-github.ts.
+import { isRelayComment } from './state.ts'
 import { CommandError, run, type Env } from './exec.ts'
 
 export type PullRef = { repo: string; number: number }
@@ -41,6 +42,9 @@ export interface GitHub {
   /** Always a plain comment review: an agent never approves in a person's name. */
   review(ref: PullRef, input: { sha: string; body: string; comments: LineComment[] }): Promise<void>
   requestReview(ref: PullRef, login: string): Promise<void>
+  cancelRequest(ref: PullRef, login: string): Promise<void>
+  /** False when every change has to be a new comment. */
+  editsComments(): Promise<boolean>
   /** Logins to suggest as reviewers. Only a convenience: empty when GitHub will not say. */
   people(repo: string): Promise<string[]>
 }
@@ -138,7 +142,7 @@ export class GhCli implements GitHub {
     const found: RelayComment[] = []
     for (let page = 1; page <= 10; page++) {
       const rows: Json[] = await this.json(`repos/${ref.repo}/issues/${ref.number}/comments?per_page=100&page=${page}`)
-      for (const c of rows) if (String(c.body).startsWith('<!-- pr-relay:')) found.push({ id: c.id, body: c.body, author: c.user?.login ?? '' })
+      for (const c of rows) if (isRelayComment(String(c.body))) found.push({ id: c.id, body: c.body, author: c.user?.login ?? '' })
       if (rows.length < 100) break
     }
     return found
@@ -170,6 +174,11 @@ export class GhCli implements GitHub {
     assertRef(ref)
     await this.json(`repos/${ref.repo}/pulls/${ref.number}/requested_reviewers`, { method: 'POST', body: { reviewers: [login] } })
   }
+  async cancelRequest(ref: PullRef, login: string): Promise<void> {
+    assertRef(ref)
+    await this.json(`repos/${ref.repo}/pulls/${ref.number}/requested_reviewers`, { method: 'DELETE', body: { reviewers: [login] } })
+  }
+  async editsComments(): Promise<boolean> { return true }
   async people(repo: string): Promise<string[]> {
     assertRef({ repo, number: 1 })
     return (await this.json(`repos/${repo}/assignees?per_page=100`) as Json[]).filter((u) => u.type !== 'Bot').map((u) => String(u.login))

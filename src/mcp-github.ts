@@ -3,7 +3,7 @@
 // An action without a tool is reported. Nothing here ever falls back to `gh`.
 import { assertRef, refKey, type GitHub, type LineComment, type Listed, type Pull, type PullRef, type RelayComment } from './github.ts'
 import { texts, type McpClient, type Schema, type Tool, type ToolResult } from './mcp.ts'
-import { isRelayComment, parseComment } from './state.ts'
+import { isRelayComment, stampOf } from './state.ts'
 
 export type Action = 'me' | 'search' | 'pull' | 'comments' | 'comment' | 'editComment' | 'review' | 'requestReview'
 type Need = {
@@ -246,10 +246,10 @@ export class McpGitHub implements GitHub {
   async createComment(ref: PullRef, body: string): Promise<number> {
     await this.use('comment', { ref, body })
     // Read it back: this gives its number, and shows that the hidden part survived the server.
-    const stamp = parseComment(body)?.updatedAt
+    const stamp = stampOf(body)
     for (let attempt = 0; attempt < 3; attempt++) {
       if (attempt) await new Promise((r) => setTimeout(r, 1000))
-      const own = (await this.relayComments(ref)).find((c) => parseComment(c.body)?.updatedAt === stamp)
+      const own = (await this.relayComments(ref)).find((c) => stampOf(c.body) === stamp)
       if (own) return own.id
     }
     throw new Error(`The status comment was posted, but "${this.server}" does not give it back whole. PR Relay cannot pass the turn through this server.`)
@@ -266,5 +266,8 @@ export class McpGitHub implements GitHub {
     await this.use('review', { ref, sha: input.sha, body: input.body, comments: input.comments.length ? input.comments : undefined })
   }
   async requestReview(ref: PullRef, login: string): Promise<void> { await this.use('requestReview', { ref, reviewers: [login] }) }
+  /** No server seen so far can take a request back. The hand-off itself says who reviews. */
+  async cancelRequest(): Promise<void> {}
+  async editsComments(): Promise<boolean> { return this.tool('editComment') !== null }
   async people(): Promise<string[]> { return [] }
 }

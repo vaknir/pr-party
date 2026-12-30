@@ -16,7 +16,7 @@ PR Relay is a plugin for [Orca](https://github.com/stablyai/orca). You send a pu
 2. In Orca, turn on plugins under Settings → Plugins, then run `orca plugin dev load <folder>`. Orca lists what the plugin may do and prints the command that approves it.
 3. Open PR Relay in the right sidebar and press **Start the trial**.
 
-The trial makes a small project with a real bug in it and a pretend teammate called Dana. Both sides use your own Claude Code, about three short runs. Nothing goes to GitHub.
+The trial makes a small project with a real bug in it and two pretend teammates, Dana and Omer. All sides use your own Claude Code, about three short runs, or five with both reviewers. Nothing goes to GitHub.
 
 ## Use it with a teammate
 
@@ -57,6 +57,18 @@ The page says which account and which GitHub it looked at. If that is not where 
 
 A pull request can still be missing: GitHub's search lags behind by a minute or so, a login may not reach every organization, and another agent's account may have opened it. Paste its link under **Pull request** and press **Add**. If you send one that somebody else opened, your agent pushes its fixes to that branch.
 
+### Change or add a reviewer
+
+Under **Reviewers** on a pull request you sent:
+
+- **Change** hands the review to somebody else. They take over the findings that are still open, and the earlier reviewer's agent stops.
+- **Add** brings in another reviewer, up to five. All agents review at the same time. Your agent waits for everybody, then fixes everything in one go. The pull request is done when nobody has anything left.
+- **Remove** takes somebody off, for example when they never answer.
+
+Each reviewer shows as not started, reviewing or finished, and **Steps** lists what happened and when. If somebody has not started, or not finished, after two hours, PR Relay tells you once. The hours are a setting; 0 turns it off.
+
+Everybody on the pull request needs version 0.5 or later.
+
 ### On every pull request
 
 | | |
@@ -69,7 +81,7 @@ Starting by itself, tests to run before a push, runs per day, the model and the 
 
 ## How two laptops connect
 
-There is no server. Each pull request gets one status comment that updates itself, and GitHub's reviewer request marks the reviewer's turn. Once a minute PR Relay asks GitHub which open pull requests involve you, and reads only the ones with a hand-off.
+There is no server. Each pull request gets one status comment that updates itself, kept by the author's PR Relay, and one short comment per reviewer, kept by theirs. So two laptops never overwrite each other. GitHub's reviewer request marks the reviewer's turn. Once a minute PR Relay asks GitHub which open pull requests involve you, and reads only the ones with a hand-off.
 
 ### Through an MCP server instead of `gh`
 
@@ -91,7 +103,7 @@ Some companies only let tools reach GitHub through their own MCP server. In the 
 
 ## What has been tried
 
-Tried in Orca 1.4.327 on Linux with Claude Code 2.1.358: full rounds between two pretend people, a disagreement, extra instructions during a run, and opening a session from the panel. Reading pull requests from github.com through `gh` was tried too. A full round also ran through GitHub's official MCP server, in front of a pretend GitHub. The model's answers were scripted (`dev/scripted-model.mjs`); everything around them was real.
+Tried in Orca 1.4.327 on Linux with Claude Code 2.1.358: full rounds between two pretend people, rounds with two reviewers at the same time, a disagreement, extra instructions during a run, and opening a session from the panel. Reading pull requests from github.com through `gh` was tried too. A full round also ran through GitHub's official MCP server, in front of a pretend GitHub. The model's answers were scripted (`dev/scripted-model.mjs`); everything around them was real.
 
 Not tried yet: a real model, writing to a real pull request, two real GitHub accounts, macOS, and GitHub Enterprise Server.
 

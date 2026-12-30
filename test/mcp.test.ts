@@ -83,10 +83,10 @@ test('a full round runs through a company server with its own tool names', async
     const agent: Agent = (r) => ({
       steer: () => true, stop: () => {}, done: (async () => {
         prompts.push(r.prompt)
-        if (login === 'dana') return { sessionId: 'd', filesRead: [], output: ++n === 1 ? { summary: 's', checked: [], notChecked: [], findings: [{ severity: 'blocker', title: 'Charges twice', detail: 'x', file: 'src/pay.js', line: 9 }] } : { summary: 's', checked: [], notChecked: [], findings: [], earlier: [{ id: 'r1-1', resolved: true, note: '' }] } }
+        if (login === 'dana') return { sessionId: 'd', filesRead: [], output: ++n === 1 ? { summary: 's', checked: [], notChecked: [], findings: [{ severity: 'blocker', title: 'Charges twice', detail: 'x', file: 'src/pay.js', line: 9 }] } : { summary: 's', checked: [], notChecked: [], findings: [], earlier: [{ id: 'r1-dana-1', resolved: true, note: '' }] } }
         const f = join(r.cwd, 'src/pay.js')
         await writeFile(f, (await readFile(f, 'utf8')).replace('charge(order)', 'charge(order, { idempotencyKey: order.id })'))
-        return { sessionId: 'n', filesRead: [], output: { summary: 'One key', findings: [{ id: 'r1-1', action: 'fixed', reply: 'ok' }] } }
+        return { sessionId: 'n', filesRead: [], output: { summary: 'One key', findings: [{ id: 'r1-dana-1', action: 'fixed', reply: 'ok' }] } }
       })()
     })
     const client = h.client(login)
@@ -125,8 +125,8 @@ test('a server that asks for its own sign-in, or drops the hidden part of a comm
   try {
     await assert.rejects(h.client('').tools(), SignInNeeded)
     const client = h.client('nir')
-    const { newState, renderComment } = await import('../src/state.ts')
-    const body = renderComment(newState({ author: 'nir', reviewer: 'dana', focus: [], now: '2026-01-01T00:00:00.000Z' }))
+    const { merge, newState, renderComment } = await import('../src/state.ts')
+    const body = renderComment(merge(newState({ author: 'nir', reviewers: ['dana'], focus: [], now: '2026-01-01T00:00:00.000Z' }), []))
     await assert.rejects(new McpGitHub('house', client, HOUSE).createComment(ref, body), /does not give it back whole/)
   } finally { h.close() }
 })

@@ -15,7 +15,9 @@ import { Relay, type Notice, type Settings, type Snapshot } from './relay.ts'
 
 const POLL_MS = 60_000
 const DEMO_POLL_MS = 1500
-type View = 'real' | 'you' | 'dana'
+type View = 'real' | 'you' | Mate
+const MATES = ['dana', 'omer'] as const
+type Mate = (typeof MATES)[number]
 let relays: Relay[] = []
 let timers: NodeJS.Timeout[] = []
 let servers: McpClient[] = []
@@ -32,7 +34,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return {
       team: String(s.team ?? '').split(/[\s,]+/).map((t) => t.replace(/^@/, '')).filter(Boolean),
       autoStart: s.autoStart !== false, notifyStart: s.notifyStart !== false, dailyRuns: Number(s.dailyRuns) || 20,
-      testCommand: String(s.testCommand ?? ''), model: String(s.model ?? ''), allowUnknownEditor: s.allowUnknownEditor === true
+      testCommand: String(s.testCommand ?? ''), model: String(s.model ?? ''), allowUnknownEditor: s.allowUnknownEditor === true,
+      nudgeHours: Number(s.nudgeHours ?? 2)
     }
   }
   const trust = async (login: string) => {
@@ -63,7 +66,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
   const notify = (view: View) => (n: Notice) => {
     orca.panels.post('notice', { view, notice: n } as never)
-    if (view === 'dana') return // the pretend teammate has no desktop
+    if (view !== 'real' && view !== 'you') return // the pretend teammates have no desktop
     void orca.host.call('notifications.show', { title: n.title.slice(0, 120), body: n.body.slice(0, 300) }).catch((e) => orca.log(`notification: ${e.message}`))
   }
 
@@ -111,36 +114,35 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   await real.load()
   relays = [real]
 
-  // "Try it alone": two people, one computer, a pretend GitHub. The agents are real.
-  let demo: { you: Relay; dana: Relay; timer: NodeJS.Timeout } | null = null
+  // "Try it alone": three people, one computer, a pretend GitHub. The agents are real.
+  let demo: { sides: Record<'you' | Mate, Relay>; timer: NodeJS.Timeout } | null = null
   const account = String(process.env.USER ?? process.env.USERNAME ?? '')
-  const person = LOGIN.test(account) && account.toLowerCase() !== 'dana' ? account : 'alex'
+  const person = LOGIN.test(account) && !MATES.some((m) => sameLogin(m, account)) ? account : 'alex'
   const demoDir = join(root, 'demo')
   const demoWorld = async () => new LocalGitHub(join(demoDir, 'github'), await env())
   const startDemo = async (world: LocalGitHub) => {
-    const side = async (view: 'you' | 'dana', mate: string) => {
+    const side = async (view: 'you' | Mate, team: string[]) => {
       const r = new Relay({
         github: world.as(view === 'you' ? person : view), checkouts: new GitCheckouts(join(demoDir, view), env, async () => null), agent: claudeAgent, store: store(`demo.${view}.`),
-        settings: async () => ({ ...(await settings()), team: [mate], autoStart: true, testCommand: 'npm test' }), env,
-        trust: async () => { throw new Error('The trial has only one teammate, Dana') }, notify: notify(view), changed
+        settings: async () => ({ ...(await settings()), team, autoStart: true, testCommand: 'npm test' }), env,
+        trust: async () => { throw new Error('The trial has two teammates, Dana and Omer') }, notify: notify(view), changed
       })
       await r.load()
       await r.tick()
       return r
     }
-    for (const v of ['you', 'dana']) await mkdir(join(demoDir, v), { recursive: true })
-    const you = await side('you', 'dana')
-    const dana = await side('dana', person)
-    const timer = setInterval(() => { void you.tick(); void dana.tick() }, DEMO_POLL_MS)
-    demo = { you, dana, timer }
-    relays = [real, you, dana]
+    for (const v of ['you', ...MATES]) await mkdir(join(demoDir, v), { recursive: true })
+    const sides = { you: await side('you', [...MATES]), dana: await side('dana', [person]), omer: await side('omer', [person]) }
+    const timer = setInterval(() => { for (const r of Object.values(sides)) void r.tick() }, DEMO_POLL_MS)
+    demo = { sides, timer }
+    relays = [real, ...Object.values(sides)]
     timers.push(timer)
   }
   const endDemo = async () => {
     if (!demo) return
     clearInterval(demo.timer)
-    await Promise.all([demo.you.close(), demo.dana.close()])
-    await Promise.all(['you', 'dana'].map((v) => orca.storage.delete(`demo.${v}.relay`)))
+    await Promise.all(Object.values(demo.sides).map((r) => r.close()))
+    await Promise.all(['you', ...MATES].map((v) => orca.storage.delete(`demo.${v}.relay`)))
     demo = null
     relays = [real]
   }
@@ -150,14 +152,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
 
   const relayFor = (view: unknown): Relay => {
-    if (view === 'you' && demo) return demo.you
-    if (view === 'dana' && demo) return demo.dana
-    return real
+    return demo && (view === 'you' || MATES.includes(view as Mate)) ? demo.sides[view as 'you' | Mate] : real
   }
 
   let shown = ''
   const statusBar = async () => {
-    const snap = (demo?.you ?? real).snapshot()
+    const snap = (demo?.sides.you ?? real).snapshot()
     const s = summarize(snap)
     if (JSON.stringify(s) === shown) return
     shown = JSON.stringify(s)
@@ -178,6 +178,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   })
   handle('start', (i, r) => r.start(s(i.key)))
   handle('stop', (i, r) => r.stop(s(i.key)))
+  handle('reviewers', (i, r) => r.changeReviewer(s(i.key), { ...(i.add ? { add: s(i.add).trim().replace(/^@/, '') } : {}), ...(i.remove ? { remove: s(i.remove) } : {}) }))
   handle('steer', (i, r) => r.steer(s(i.key), s(i.text)))
   handle('decide', (i, r) => {
     if (i.choice !== 'fix' && i.choice !== 'review' && i.choice !== 'done') throw new Error('Unknown choice')

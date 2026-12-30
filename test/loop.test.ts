@@ -8,25 +8,29 @@ import { GitCheckouts } from '../src/checkout.ts'
 import { DEMO, LocalGitHub } from '../src/demo.ts'
 import type { Env } from '../src/exec.ts'
 import { Relay, type Settings } from '../src/relay.ts'
-import { parseComment, renderComment } from '../src/state.ts'
+import { merge, newState, parseAnswer, parseComment, renderComment, type Answer } from '../src/state.ts'
 
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' } as Env
 type Script = (r: RunRequest, call: number) => Promise<unknown> | unknown
 
-async function world(scripts: { nir?: Script; dana?: Script }, over: Partial<Settings> = {}) {
+async function world(scripts: { nir?: Script; dana?: Script; omer?: Script }, over: Partial<Settings> = {}) {
   const root = await mkdtemp(join(tmpdir(), 'relay-'))
   const hub = new LocalGitHub(join(root, 'github'), env)
   const ref = await hub.create({ ...DEMO, author: 'nir' })
   const notices: string[] = []
   const requests: { who: string; r: RunRequest }[] = []
-  const teams: Record<string, string[]> = { nir: ['dana'], dana: ['nir'] }
-  const side = async (login: 'nir' | 'dana') => {
+  const teams: Record<string, string[]> = { nir: ['dana'], dana: ['nir'], omer: ['nir'] }
+  const clock = { skip: 0 }
+  const side = async (login: 'nir' | 'dana' | 'omer') => {
     let calls = 0
     const agent: Agent = (r, hooks) => {
       requests.push({ who: login, r })
       hooks.onSession(`session-${login}`)
-      const done = (async () => ({ sessionId: `session-${login}`, output: await scripts[login]!(r, ++calls), filesRead: ['src/pay.js'] }))()
-      return { done, steer: () => true, stop: () => {} }
+      let stop = () => {}
+      const stopped = new Promise<never>((_, no) => { stop = () => no(new AgentError('stopped', 'Stopped')) })
+      stopped.catch(() => {})
+      const done = (async () => ({ sessionId: `session-${login}`, output: await Promise.race([scripts[login]!(r, ++calls), stopped]), filesRead: ['src/pay.js'] }))()
+      return { done, steer: () => true, stop }
     }
     const kept = new Map<string, unknown>()
     await mkdir(join(root, login), { recursive: true })
@@ -34,14 +38,17 @@ async function world(scripts: { nir?: Script; dana?: Script }, over: Partial<Set
       github: hub.as(login), agent, env: async () => env, checkouts: new GitCheckouts(join(root, login), async () => env, async () => null),
       store: { get: async (k) => kept.get(k), set: async (k, v) => void kept.set(k, v) },
       settings: async () => ({ team: [...teams[login]!], autoStart: true, notifyStart: true, dailyRuns: 20, testCommand: '', model: '', ...over }), trust: async (l) => void teams[login]!.push(l),
-      notify: (n) => notices.push(`${login}: ${n.title}`), changed: () => {}
+      notify: (n) => notices.push(`${login}: ${n.title}`), changed: () => {}, now: () => Date.now() + clock.skip
     })
   }
-  const rebuild = async () => ({ nir: await side('nir'), dana: await side('dana') })
-  const { nir, dana } = await rebuild()
-  const settle = async (rounds = 8) => { for (let i = 0; i < rounds; i++) for (const r of [nir, dana]) { await r.tick(); await r.idle() } }
-  const state = () => parseComment(hub.find(ref).comments[0]!.body)!
-  return { teams, hub, ref, rebuild, nir, dana, settle, state, notices, requests, key: `${ref.repo}#${ref.number}` }
+  const rebuild = async () => ({ nir: await side('nir'), dana: await side('dana'), omer: await side('omer') })
+  const { nir, dana, omer } = await rebuild()
+  const settle = async (rounds = 8) => { for (let i = 0; i < rounds; i++) for (const r of [nir, dana, omer]) { await r.tick(); await r.idle() } }
+  const state = () => {
+    const all = hub.find(ref).comments
+    return merge(parseComment(all[0]!.body)!, all.map((c) => parseAnswer(c.body)).filter((a): a is Answer => a !== null))
+  }
+  return { teams, clock, hub, ref, rebuild, nir, dana, omer, settle, state, notices, requests, key: `${ref.repo}#${ref.number}` }
 }
 
 const finding = { severity: 'blocker', title: 'A retry can charge twice', detail: 'No key is sent.', file: 'src/pay.js', line: 9 }
@@ -49,12 +56,12 @@ const review = (findings: unknown[], earlier: unknown[] = []) => ({ summary: 'Lo
 const fixes = async (r: RunRequest) => {
   const f = join(r.cwd, 'src/pay.js')
   await writeFile(f, (await readFile(f, 'utf8')).replace('charge(order)', 'charge(order, { idempotencyKey: order.id })'))
-  return { summary: 'Send one key for all attempts', findings: [{ id: 'r1-1', action: 'fixed', reply: 'One key per order.' }] }
+  return { summary: 'Send one key for all attempts', findings: [{ id: 'r1-dana-1', action: 'fixed', reply: 'One key per order.' }] }
 }
 
 test('a full round between two people ends with a pull request that is ready', async () => {
   const w = await world({
-    dana: (_r, n) => (n === 1 ? review([finding]) : review([], [{ id: 'r1-1', resolved: true, note: 'Same key every time.' }])),
+    dana: (_r, n) => (n === 1 ? review([finding]) : review([], [{ id: 'r1-dana-1', resolved: true, note: 'Same key every time.' }])),
     nir: fixes
   }, { testCommand: 'node --test' })
   await w.nir.send(w.ref, 'dana', 'never charge twice')
@@ -76,10 +83,10 @@ test('a full round between two people ends with a pull request that is ready', a
 
 test('three rounds without agreement ask the author', async () => {
   const w = await world({
-    dana: (_r, n) => review([{ ...finding, title: `Problem ${n}` }], n > 1 ? [{ id: `r${n - 1}-1`, resolved: true, note: '' }] : []),
+    dana: (_r, n) => review([{ ...finding, title: `Problem ${n}` }], n > 1 ? [{ id: `r${n - 1}-dana-1`, resolved: true, note: '' }] : []),
     nir: async (r, n) => {
       await writeFile(join(r.cwd, 'note.txt'), String(n))
-      return { summary: 'x', findings: [{ id: `r${n}-1`, action: 'fixed', reply: 'ok' }] }
+      return { summary: 'x', findings: [{ id: `r${n}-dana-1`, action: 'fixed', reply: 'ok' }] }
     }
   })
   await w.nir.send(w.ref, 'dana', '')
@@ -93,7 +100,7 @@ test('three rounds without agreement ask the author', async () => {
 test('a disagreement stops the loop, and a person can settle it', async () => {
   const w = await world({
     dana: (_r, n) => (n === 1 ? review([finding]) : review([])),
-    nir: () => ({ summary: '', findings: [{ id: 'r1-1', action: 'disagree', reply: 'The provider removes duplicates.' }] })
+    nir: () => ({ summary: '', findings: [{ id: 'r1-dana-1', action: 'disagree', reply: 'The provider removes duplicates.' }] })
   })
   await w.nir.send(w.ref, 'dana', '')
   await w.settle(4)
@@ -168,7 +175,7 @@ test('the comment survives a round trip, and text in it cannot break out', async
   assert.equal(s.focus[0]!.text, 'x --> <img src=1> @everyone **bold**')
   const visible = renderComment(s).split(' -->').slice(1).join(' -->')
   assert.doesNotMatch(visible, /<img|@everyone|\*\*bold/)
-  assert.equal(parseComment(renderComment(s).replace('"round":1', '"round":"1"')), null)
+  assert.equal(parseComment(renderComment(s).replace('"maxRounds":3', '"maxRounds":"3"')), null)
   assert.equal(parseComment('<!-- pr-relay:v1 {bad} -->'), null)
 })
 
@@ -184,7 +191,7 @@ test('the same commits can be sent again with another focus', async () => {
 
 test('a teammate without the right to edit the comment passes the turn in their own', async () => {
   const w = await world({
-    dana: (_r, n) => (n === 1 ? review([finding]) : review([], [{ id: 'r1-1', resolved: true, note: '' }])), nir: fixes
+    dana: (_r, n) => (n === 1 ? review([finding]) : review([], [{ id: 'r1-dana-1', resolved: true, note: '' }])), nir: fixes
   })
   const update = w.hub.as
   w.hub.as = (login) => {
@@ -213,7 +220,7 @@ test('a teammate GitHub refuses leaves nothing behind on the pull request', asyn
 
 test('two people who never set up a team: type a username, accept once, and the round runs', async () => {
   const w = await world({
-    dana: (_r, n) => (n % 2 ? review([finding]) : review([], [{ id: 'r1-1', resolved: true, note: '' }])), nir: fixes
+    dana: (_r, n) => (n % 2 ? review([finding]) : review([], [{ id: 'r1-dana-1', resolved: true, note: '' }])), nir: fixes
   })
   w.teams.nir = []
   w.teams.dana = []
@@ -276,7 +283,7 @@ test('a review GitHub does not take is not shown as still running, and can be tr
 
 test('a pull request an agent account opened can be added by its link and goes the whole round', async () => {
   const w = await world({
-    dana: (_r, n) => (n === 1 ? review([finding]) : review([], [{ id: 'r1-1', resolved: true, note: '' }])), nir: fixes
+    dana: (_r, n) => (n === 1 ? review([finding]) : review([], [{ id: 'r1-dana-1', resolved: true, note: '' }])), nir: fixes
   })
   await w.hub.change(w.ref, (p) => { p.author = 'build-bot' })
   await w.settle(1)
@@ -292,12 +299,11 @@ test('a pull request an agent account opened can be added by its link and goes t
 test('a teammate cannot make my agent push to a pull request I never sent', async () => {
   const w = await world({ nir: fixes, dana: () => review([finding]) })
   await w.hub.change(w.ref, (p) => { p.author = 'build-bot' })
-  const { newState } = await import('../src/state.ts')
-  await w.hub.as('dana').createComment(w.ref, renderComment({ ...newState({ author: 'nir', reviewer: 'dana', focus: [], now: '2026-01-01T00:00:00Z' }), turn: 'author' }))
+  await w.hub.as('dana').createComment(w.ref, renderComment(merge({ ...newState({ author: 'nir', reviewers: ['dana'], focus: [], now: '2026-01-01T00:00:00Z' }), turn: 'author' }, [])))
   await w.nir.add(w.key)
   await w.settle(2)
   assert.equal(w.requests.length, 0)
-  assert.equal(w.nir.snapshot().items[0]!.hold!.kind, 'trust')
+  assert.equal(w.nir.snapshot().items[0]!.state, null)
 })
 
 test('a link that cannot work says why', async () => {
@@ -315,9 +321,114 @@ test('Refresh reads everything again, also what looked finished', async () => {
   const body = w.hub.find(w.ref).comments[0]!.body
   const s = { ...parseComment(body)!, summary: 'changed elsewhere', updatedAt: '2099-01-01T00:00:00Z' }
   // Same time stamp on the pull request, as when GitHub's search is behind.
-  w.hub.find(w.ref).comments[0]!.body = renderComment(s)
+  w.hub.find(w.ref).comments[0]!.body = renderComment(merge(s, []))
   assert.equal(w.nir.snapshot().progress, null)
   await w.nir.sync()
   assert.equal(w.nir.snapshot().progress, null)
   assert.equal(w.nir.snapshot().items[0]!.state!.summary, 'changed elsewhere')
+})
+
+const fixAll = async (r: RunRequest) => ({ ...(await fixes(r)), findings: [...r.prompt.matchAll(/"id": "([^"]+)"/g)].map((m) => ({ id: m[1], action: 'fixed', reply: 'ok' })) })
+const confirm = (mine: unknown) => (r: RunRequest, n: number) => (n === 1 ? review([mine]) : review([], [...r.prompt.matchAll(/"id": "([^"]+)"/g)].map((m) => ({ id: m[1], resolved: true, note: '' }))))
+
+test('two reviewers: the fix waits for both, answers both at once, and both have to be satisfied', async () => {
+  const w = await world({ dana: confirm(finding), omer: confirm({ ...finding, title: 'No pause between attempts' }), nir: fixAll })
+  await w.nir.send(w.ref, 'dana', '')
+  await w.nir.changeReviewer(w.key, { add: 'omer' })
+  assert.deepEqual(w.hub.find(w.ref).requested, ['dana', 'omer'])
+  await w.dana.tick(); await w.dana.idle()
+  await w.nir.tick(); await w.nir.idle()
+  assert.deepEqual(w.requests.map((x) => x.who), ['dana'], 'the author waits for omer')
+  assert.deepEqual(w.nir.snapshot().items[0]!.state!.reviews.map((r) => [r.login, r.status, r.open]), [['dana', 'finished', 1], ['omer', 'waiting', 0]])
+  assert.ok(w.notices.some((n) => n === "nir: dana's agent finished: 1 finding"))
+  await w.settle()
+  assert.deepEqual(w.requests.map((x) => `${x.who} ${x.r.job}`), ['dana review', 'omer review', 'nir fix', 'dana review', 'omer review'])
+  const s = w.state()
+  assert.deepEqual([s.turn, s.round, s.findings.map((f) => [f.by, f.status])], ['done', 2, [['dana', 'fixed'], ['omer', 'fixed']]])
+  assert.doesNotMatch(w.requests.at(-1)!.r.prompt, /A retry can charge twice/)
+  assert.deepEqual(w.hub.find(w.ref).comments.map((c) => [c.author, c.editor]), [['nir', 'nir'], ['dana', 'dana'], ['omer', 'omer']])
+  assert.deepEqual(s.log.map((x) => x.what).sort(), ['asked', 'asked', 'asked', 'asked', 'fixed', 'fixing', 'reviewed', 'reviewed', 'reviewed', 'reviewed', 'started', 'started', 'started', 'started'])
+})
+
+test('changing the reviewer while their agent runs stops it, and nothing of it is posted', async () => {
+  let running = () => {}
+  const started = new Promise<void>((r) => { running = r })
+  const w = await world({ dana: () => { running(); return new Promise(() => {}) }, omer: () => review([]) })
+  await w.nir.send(w.ref, 'dana', 'never charge twice')
+  await w.dana.tick()
+  await started
+  await w.nir.changeReviewer(w.key, { add: 'omer', remove: 'dana' })
+  await w.dana.tick()
+  await w.dana.idle()
+  await w.settle(3)
+  assert.equal(w.state().turn, 'done')
+  assert.deepEqual(w.state().reviewers, ['omer'])
+  assert.deepEqual(w.hub.find(w.ref).reviews.map((r) => r.by), ['omer'])
+  assert.equal(w.dana.snapshot().items.length, 0)
+  assert.equal(w.notices.filter((n) => n === 'dana: You are off this review').length, 1)
+  assert.ok(!w.notices.some((n) => /could not finish/.test(n)))
+})
+
+test('a reviewer who never answers can be taken off, and the round goes on with the other findings', async () => {
+  const w = await world({ dana: confirm(finding), nir: fixAll })
+  await w.nir.send(w.ref, 'dana', '')
+  await w.nir.changeReviewer(w.key, { add: 'omer' })
+  await w.dana.tick(); await w.dana.idle()
+  await w.nir.changeReviewer(w.key, { remove: 'omer' })
+  await w.nir.idle()
+  assert.deepEqual([w.state().turn, w.state().round, w.state().findings[0]!.status], ['reviewer', 2, 'fixed'])
+  await assert.rejects(w.nir.changeReviewer(w.key, { remove: 'dana' }), /Somebody has to review/)
+  await assert.rejects(w.nir.changeReviewer(w.key, { add: 'dana' }), /already/)
+  await assert.rejects(w.nir.changeReviewer(w.key, { add: 'nir' }), /your own/)
+  await assert.rejects(w.dana.changeReviewer(w.key, { add: 'omer' }), /Only nir/)
+})
+
+test('reviewers changed while the fix runs are kept, and asked for the next round', async () => {
+  let w: Awaited<ReturnType<typeof world>>
+  w = await world({
+    dana: () => review([finding]), omer: confirm(finding),
+    nir: async (r) => { await w.nir.changeReviewer(w.key, { add: 'omer', remove: 'dana' }); return fixAll(r) }
+  })
+  await w.nir.send(w.ref, 'dana', '')
+  for (const r of [w.dana, w.nir]) { await r.tick(); await r.idle() }
+  const s = w.state()
+  assert.deepEqual([s.turn, s.round, s.reviewers, s.asked, s.findings[0]!.by, s.findings[0]!.status], ['reviewer', 2, ['omer'], ['omer'], 'omer', 'fixed'])
+})
+
+test('somebody added after it was done looks alone', async () => {
+  const w = await world({ dana: () => review([]), omer: () => review([]) })
+  await w.nir.send(w.ref, 'dana', '')
+  await w.settle(2)
+  assert.equal(w.state().turn, 'done')
+  await w.nir.changeReviewer(w.key, { add: 'omer' })
+  await w.settle(2)
+  assert.deepEqual(w.requests.map((x) => x.who), ['dana', 'omer'])
+  assert.equal(w.state().turn, 'done')
+})
+
+test('a late reviewer is reported once, first for not starting', async () => {
+  const w = await world({}, { nudgeHours: 2 })
+  await w.nir.send(w.ref, 'dana', '')
+  await w.nir.tick()
+  const late = () => w.notices.filter((n) => /has not started yet/.test(n)).length
+  assert.equal(late(), 0)
+  w.clock.skip = 2.1 * 3_600_000
+  await w.nir.tick()
+  await w.nir.tick()
+  assert.equal(late(), 1)
+})
+
+test('an answer changed by a stranger does not count until the author has read it', async () => {
+  const w = await world({ dana: () => review([finding]), nir: fixAll })
+  await w.nir.send(w.ref, 'dana', '')
+  await w.dana.tick(); await w.dana.idle()
+  await w.hub.change(w.ref, (p) => { p.comments[1]!.editor = 'mallory' })
+  await w.nir.tick(); await w.nir.tick(); await w.nir.idle()
+  assert.deepEqual(w.requests.map((x) => x.who), ['dana'])
+  assert.equal(w.nir.snapshot().items[0]!.hold!.kind, 'trust')
+  assert.equal(w.notices.filter((n) => /^nir: Your turn/.test(n)).length, 1)
+  w.nir.start(w.key)
+  for (let n = 0; n < 40 && w.state().round < 2; n++) await new Promise((r) => setTimeout(r, 100))
+  assert.equal(w.requests.at(-1)!.who, 'nir')
+  assert.equal(w.state().round, 2)
 })
