@@ -22,7 +22,7 @@ The trial makes a small project with a real bug in it and a pretend teammate cal
 
 ### Both of you
 
-In Orca, open Settings → Plugins, press **Turn on plugins**, then **Add plugin** → **From a Git URL…** and paste `https://github.com/vaknir/pr-relay`. Approve what Orca lists. While this repository is private, everyone who installs it has to be a collaborator on it.
+In Orca, open Settings → Plugins, press **Turn on plugins**, then **Add plugin** → **From a Git URL…** and paste `https://github.com/vaknir/pr-relay#main`. Approve what Orca lists. While this repository is private, everyone who installs it has to be a collaborator on it.
 
 PR Relay uses the GitHub login that `gh` and Git already have on your computer. If one is missing or has expired, the panel says so, with the command that fixes it.
 
@@ -30,7 +30,7 @@ Both of you need write access to the repository the pull request is in, and have
 
 ### Updates
 
-Installed from the Git URL: Settings → Plugins → PR Relay → **Check for update**. Loaded from a folder: `git pull` in that folder, and Orca reloads it by itself. Keep only one of the two, or both copies look for work.
+Installed from the Git URL ending in `#main`: Settings → Plugins → PR Relay → **Check for update**. Without `#main`, Orca stays on the version it first installed; add the plugin again with it. Loaded from a folder: `git pull` in that folder, and Orca reloads it by itself. Keep only one of the two, or both copies look for work.
 
 ### A first test
 
